@@ -5,6 +5,7 @@ import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.autoconfigure.AutoConfiguration
 import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder
 import org.springframework.boot.http.client.HttpClientSettings
+import org.springframework.boot.http.client.HttpComponentsClientHttpRequestFactoryBuilder
 import org.springframework.context.annotation.Bean
 import org.springframework.http.client.ClientHttpRequestFactory
 import org.springframework.http.converter.FormHttpMessageConverter
@@ -57,6 +58,7 @@ class RestClientConfiguration {
     }
 
     // Large files take time, so file-service has fixed long timeouts that spring.http.clients.* does not change.
+    // FileClient decides when an upload is retried, so the HTTP client must not retry on its own.
     @Bean
     fun fileRestClient(
         restClientBuilder: RestClient.Builder,
@@ -67,7 +69,9 @@ class RestClientConfiguration {
         internalClient(
             restClientBuilder,
             authorizedClientManager,
-            requestFactoryBuilder.build(requestFactorySettings.withTimeouts(FILE_TIMEOUT, FILE_TIMEOUT)),
+            requestFactoryBuilder
+                .withoutAutomaticRetries()
+                .build(requestFactorySettings.withTimeouts(FILE_TIMEOUT, FILE_TIMEOUT)),
             "file-service",
         ).build()
 
@@ -128,6 +132,12 @@ class RestClientConfiguration {
     // spring.http.clients.connect-timeout and read-timeout in the app override these.
     private fun HttpClientSettings.withDefaultTimeouts(): HttpClientSettings =
         withTimeouts(connectTimeout() ?: DEFAULT_CONNECT_TIMEOUT, readTimeout() ?: DEFAULT_READ_TIMEOUT)
+
+    // Apache HttpClient retries 429, 503 and some I/O errors once by default.
+    private fun ClientHttpRequestFactoryBuilder<*>.withoutAutomaticRetries(): ClientHttpRequestFactoryBuilder<*> =
+        (this as? HttpComponentsClientHttpRequestFactoryBuilder)
+            ?.withHttpClientCustomizer { it.disableAutomaticRetries() }
+            ?: this
 
     private companion object {
         val APP_PRINCIPAL =

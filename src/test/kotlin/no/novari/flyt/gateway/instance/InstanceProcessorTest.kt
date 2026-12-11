@@ -23,6 +23,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
+import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.web.server.ResponseStatusException
 import java.util.UUID
@@ -194,5 +195,22 @@ class InstanceProcessorTest {
             assertThrows<ResponseStatusException> { instanceProcessor.processInstance(incoming) }
 
         assertThat(exception).hasMessageContaining("File upload failed")
+    }
+
+    @Test
+    fun `file rejection keeps its status when the error event cannot be published`() {
+        val mockFile = mock<File>()
+        val rejection = FileUploadException(mockFile, "HTTP 400", gatewayStatus = HttpStatus.UNPROCESSABLE_CONTENT)
+        whenever(fileClient.postFile(any<File>())).thenThrow(rejection)
+        whenever(instanceErrorEventProducerService.publishInstanceFileUploadErrorEvent(any(), any()))
+            .thenThrow(IllegalStateException("Kafka is down"))
+        whenever(instanceMapper.map(any(), any(), any())).thenAnswer { invocation ->
+            invocation.getArgument<(File) -> UUID>(2).invoke(mockFile)
+            instanceObject
+        }
+
+        val exception = assertThrows<ResponseStatusException> { instanceProcessor.processInstance(Any()) }
+
+        assertThat(exception.statusCode).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT)
     }
 }

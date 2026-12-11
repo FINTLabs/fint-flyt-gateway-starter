@@ -1,10 +1,13 @@
 package no.novari.flyt.gateway.instance.config
 
+import com.sun.net.httpserver.HttpServer
 import no.novari.flyt.gateway.instance.testAuthorizedClientManager
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.assertThrows
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import org.mockito.kotlin.mock
 import org.springframework.beans.factory.getBean
 import org.springframework.boot.autoconfigure.AutoConfigurations
@@ -35,6 +38,8 @@ import org.springframework.test.web.client.match.MockRestRequestMatchers.request
 import org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess
 import org.springframework.web.client.ResourceAccessException
 import org.springframework.web.client.RestClient
+import org.springframework.web.client.RestClientResponseException
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.time.Duration
 import java.time.Instant
@@ -107,6 +112,37 @@ class RestClientConfigurationTest {
 
             server.verify()
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = [429, 503])
+    fun `fileRestClient sends one request when file-service answers 429 or 503`(status: Int) {
+        val requests = AtomicInteger()
+        val fileService = HttpServer.create(InetSocketAddress("localhost", 0), 0)
+        fileService.createContext("/") { exchange ->
+            requests.incrementAndGet()
+            exchange.sendResponseHeaders(status, -1)
+            exchange.close()
+        }
+        fileService.start()
+        try {
+            contextRunner.run { context ->
+                val client = context.getBean<RestClient>("fileRestClient")
+
+                assertThrows<RestClientResponseException> {
+                    client
+                        .post()
+                        .uri("http://localhost:${fileService.address.port}/x")
+                        .retrieve()
+                        .toBodilessEntity()
+                }
+            }
+        } finally {
+            fileService.stop(0)
+        }
+
+        // FileClient decides the number of attempts, so the HTTP client must not retry on its own.
+        assertThat(requests).hasValue(1)
     }
 
     @Test
