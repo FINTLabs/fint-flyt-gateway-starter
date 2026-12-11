@@ -142,7 +142,12 @@ class MultipartInstanceProcessor<T : Any>(
             throw ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, e.message, e)
         } catch (e: MultipartFileUploadException) {
             log.error("File upload error", e)
-            instanceErrorEventProducerService.publishMultipartFileUploadErrorEvent(headers, e)
+            // The client gets the file status even when the error event cannot be published.
+            try {
+                instanceErrorEventProducerService.publishMultipartFileUploadErrorEvent(headers, e)
+            } catch (publishException: Exception) {
+                log.error("Could not publish file upload error event", publishException)
+            }
             throw ResponseStatusException(e.gatewayStatus, e.message, e)
         } catch (e: Exception) {
             log.error("General system error", e)
