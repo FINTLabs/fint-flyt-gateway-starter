@@ -126,7 +126,7 @@ class InstanceProcessor<T : Any>(
         } catch (e: FileUploadException) {
             log.error("File upload error", e)
             instanceErrorEventProducerService.publishInstanceFileUploadErrorEvent(headers, e)
-            throw ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, e.message, e)
+            throw ResponseStatusException(e.gatewayStatus, e.message, e)
         } catch (e: Exception) {
             log.error("General system error", e)
             instanceErrorEventProducerService.publishGeneralSystemErrorEvent(headers)

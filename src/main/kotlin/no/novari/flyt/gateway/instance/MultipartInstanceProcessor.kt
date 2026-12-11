@@ -143,7 +143,7 @@ class MultipartInstanceProcessor<T : Any>(
         } catch (e: MultipartFileUploadException) {
             log.error("File upload error", e)
             instanceErrorEventProducerService.publishMultipartFileUploadErrorEvent(headers, e)
-            throw ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, e.message, e)
+            throw ResponseStatusException(e.gatewayStatus, e.message, e)
         } catch (e: Exception) {
             log.error("General system error", e)
             instanceErrorEventProducerService.publishGeneralSystemErrorEvent(headers)
