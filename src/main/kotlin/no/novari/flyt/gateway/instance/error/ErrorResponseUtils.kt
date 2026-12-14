@@ -1,19 +1,8 @@
 package no.novari.flyt.gateway.instance.error
 
 import jakarta.servlet.http.HttpServletRequest
-import java.nio.charset.StandardCharsets
 
 object ErrorResponseUtils {
-    val payloadTooLargeBody =
-        mapOf(
-            "error" to "payload_too_large",
-            "message" to "Request payload exceeds configured limit.",
-        )
-
-    val payloadTooLargeJson: ByteArray =
-        "{\"error\":\"payload_too_large\",\"message\":\"Request payload exceeds configured limit.\"}"
-            .toByteArray(StandardCharsets.UTF_8)
-
     fun resolveFullUrl(request: HttpServletRequest): String {
         val forwardedProto = request.getHeader("X-Forwarded-Proto")
         val forwardedHost = request.getHeader("X-Forwarded-Host")

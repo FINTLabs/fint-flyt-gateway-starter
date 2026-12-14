@@ -1,63 +1,78 @@
 package no.novari.flyt.gateway.instance.error
 
-import org.junit.jupiter.api.Test
-import org.springframework.http.HttpMethod
-import org.springframework.http.converter.HttpMessageNotReadableException
-import org.springframework.mock.http.MockHttpInputMessage
+import jakarta.servlet.ServletException
+import org.apache.tomcat.util.http.fileupload.FileUploadException
+import org.apache.tomcat.util.http.fileupload.InvalidFileNameException
+import org.apache.tomcat.util.http.fileupload.MultipartStream
+import org.apache.tomcat.util.http.fileupload.impl.IOFileUploadException
+import org.apache.tomcat.util.http.fileupload.impl.InvalidContentTypeException
+import org.assertj.core.api.Assertions.assertThat
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.Arguments
+import org.junit.jupiter.params.provider.MethodSource
+import org.springframework.http.HttpStatus
 import org.springframework.mock.web.MockHttpServletRequest
-import org.springframework.web.HttpRequestMethodNotSupportedException
-import org.springframework.web.servlet.resource.NoResourceFoundException
-import tools.jackson.databind.exc.InvalidNullException
-import tools.jackson.module.kotlin.jacksonObjectMapper
-import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
-import kotlin.test.assertNotNull
+import org.springframework.web.multipart.MultipartException
+import java.io.IOException
 
+/** Cause chains from the multipart parsers, including server failures that an HTTP test cannot produce. */
 class GlobalExceptionHandlerTest {
-    private val handler = GlobalExceptionHandler()
-    private val request = MockHttpServletRequest().apply { requestURI = "/test" }
+    @ParameterizedTest(name = "{0} gives {2}")
+    @MethodSource("causes")
+    fun `multipart failure gets the status of its cause chain`(
+        case: String,
+        cause: Throwable?,
+        expectedStatus: HttpStatus,
+    ) {
+        val response =
+            GlobalExceptionHandler().handleMultipart(MultipartException("failed", cause), MockHttpServletRequest())
 
-    @Test
-    fun `returns bad request with missing field message`() {
-        val cause =
-            assertFailsWith<InvalidNullException> {
-                jacksonObjectMapper().readValue("{}", MissingFieldPayload::class.java)
-            }
-        val input = MockHttpInputMessage("{}".toByteArray())
-        val exception = HttpMessageNotReadableException("Invalid payload", cause, input)
-
-        val response = handler.handleNotReadable(exception, request)
-
-        assertEquals(400, response.statusCode.value())
-        val body = assertNotNull(response.body)
-        assertEquals("Mangler påkrevd felt: requiredField", body.message)
-        assertEquals("/test", body.path)
+        assertThat(response.statusCode).isEqualTo(expectedStatus)
     }
 
-    @Test
-    fun `unknown route gives 404, not 500`() {
-        val response = handler.handleGeneric(NoResourceFoundException(HttpMethod.GET, "/test", "test"), request)
-
-        assertEquals(404, response.statusCode.value())
-        assertEquals(404, assertNotNull(response.body).status)
+    private companion object {
+        @JvmStatic
+        fun causes() =
+            listOf(
+                Arguments.of("no cause", null, HttpStatus.BAD_REQUEST),
+                Arguments.of("no boundary", FileUploadException("no boundary"), HttpStatus.BAD_REQUEST),
+                Arguments.of(
+                    "too long boundary",
+                    InvalidContentTypeException("too long", IllegalArgumentException("buffer")),
+                    HttpStatus.BAD_REQUEST,
+                ),
+                Arguments.of(
+                    "truncated body",
+                    IOFileUploadException("failed", MultipartStream.MalformedStreamException("ended")),
+                    HttpStatus.BAD_REQUEST,
+                ),
+                Arguments.of(
+                    "invalid file name",
+                    ServletException(InvalidFileNameException("a\u0000", "invalid")),
+                    HttpStatus.BAD_REQUEST,
+                ),
+                Arguments.of(
+                    "bad header",
+                    IllegalArgumentException(NumberFormatException("Z")),
+                    HttpStatus.BAD_REQUEST,
+                ),
+                Arguments.of(
+                    "disk failure while copying",
+                    IOFileUploadException("failed", IOException("No space left on device")),
+                    HttpStatus.INTERNAL_SERVER_ERROR,
+                ),
+                Arguments.of(
+                    "disk failure while parsing",
+                    FileUploadException("failed", IOException("No space left on device")),
+                    HttpStatus.INTERNAL_SERVER_ERROR,
+                ),
+                Arguments.of(
+                    "missing upload folder",
+                    IOException("invalid location"),
+                    HttpStatus.INTERNAL_SERVER_ERROR,
+                ),
+                Arguments.of("out of memory", OutOfMemoryError(), HttpStatus.INTERNAL_SERVER_ERROR),
+                Arguments.of("unknown failure", IllegalStateException("config"), HttpStatus.INTERNAL_SERVER_ERROR),
+            )
     }
-
-    @Test
-    fun `other Spring MVC exceptions keep their status`() {
-        val response = handler.handleGeneric(HttpRequestMethodNotSupportedException("DELETE"), request)
-
-        assertEquals(405, response.statusCode.value())
-    }
-
-    @Test
-    fun `unexpected exceptions give 500`() {
-        val response = handler.handleGeneric(IllegalStateException("boom"), request)
-
-        assertEquals(500, response.statusCode.value())
-        assertEquals("En uventet feil oppsto. Prøv igjen senere.", assertNotNull(response.body).message)
-    }
-
-    data class MissingFieldPayload(
-        val requiredField: String,
-    )
 }
