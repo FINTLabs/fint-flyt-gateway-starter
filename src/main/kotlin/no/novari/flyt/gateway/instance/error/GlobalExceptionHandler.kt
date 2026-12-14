@@ -1,7 +1,9 @@
 package no.novari.flyt.gateway.instance.error
 
 import jakarta.servlet.http.HttpServletRequest
+import jakarta.servlet.http.HttpServletResponse
 import jakarta.validation.ConstraintViolationException
+import jakarta.validation.ElementKind
 import org.apache.catalina.connector.ClientAbortException
 import org.apache.tomcat.util.http.fileupload.FileUploadException
 import org.apache.tomcat.util.http.fileupload.InvalidFileNameException
@@ -27,6 +29,7 @@ import org.springframework.web.context.request.ServletWebRequest
 import org.springframework.web.context.request.WebRequest
 import org.springframework.web.method.annotation.HandlerMethodValidationException
 import org.springframework.web.multipart.MultipartException
+import org.springframework.web.server.ResponseStatusException
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler
 import tools.jackson.databind.exc.InvalidNullException
 import tools.jackson.databind.exc.MismatchedInputException
@@ -52,16 +55,17 @@ class GlobalExceptionHandler : ResponseEntityExceptionHandler() {
     ): ResponseEntity<Any>? {
         val servletRequest = (request as? ServletWebRequest) ?: return null
         val path = servletRequest.request.requestURI
-        // The base class answers some failures in the gateway itself with 500, such as an unwritable response,
-        // without logging them. A ResponseStatusException is thrown on purpose and logged where it is thrown.
+        // The base class answers some failures in the gateway itself with 500 without logging them, such as an
+        // unwritable response or an invalid controller result. A plain ResponseStatusException or
+        // ErrorResponseException is thrown on purpose and logged where it is thrown. Spring's own subclasses,
+        // such as HandlerMethodValidationException, are not.
         if (ex.isClientAbort()) {
             log.warn("Client disconnected while handling request: {} ({})", path, ex.toString())
-        } else if (statusCode.is5xxServerError && ex !is ErrorResponseException) {
+        } else if (statusCode.is5xxServerError && ex.javaClass !in THROWN_ON_PURPOSE) {
             log.error("Unexpected error while handling request: {}", path, ex)
         }
         if (servletRequest.response?.isCommitted == true) {
-            log.warn("Response already committed, no error response for request: {} ({})", path, ex.toString())
-            return null
+            return committed(ex, path)
         }
         val message =
             when (ex) {
@@ -70,12 +74,16 @@ class GlobalExceptionHandler : ResponseEntityExceptionHandler() {
                 }
 
                 is HandlerMethodValidationException -> {
-                    ex.parameterValidationResults.joinToString("; ") { result ->
-                        result.resolvableErrors.joinToString("; ") { error ->
-                            val name = (error as? FieldError)?.field ?: result.methodParameter.parameterName
-                            listOfNotNull(name, error.defaultMessage).joinToString(": ")
+                    val parameterMessages =
+                        ex.parameterValidationResults.flatMap { result ->
+                            result.resolvableErrors.map { error ->
+                                val name = (error as? FieldError)?.field ?: result.methodParameter.parameterName
+                                listOfNotNull(name, error.defaultMessage).joinToString(": ")
+                            }
                         }
-                    }
+                    // A constraint across several parameters, such as from <= to, names no single parameter.
+                    val crossParameterMessages = ex.crossParameterValidationResults.mapNotNull { it.defaultMessage }
+                    (parameterMessages + crossParameterMessages).joinToString("; ").ifEmpty { INVALID_REQUEST }
                 }
 
                 is HttpMessageNotReadableException -> {
@@ -90,20 +98,29 @@ class GlobalExceptionHandler : ResponseEntityExceptionHandler() {
         return buildError(statusCode, message, path, headers)
     }
 
-    // Only a violation is caused by the request. Other ValidationExceptions, such as UnexpectedTypeException or
-    // ConstraintDefinitionException, are mistakes in the gateway's validation setup and give 500.
+    // Only a violation of an input is caused by the request. Other ValidationExceptions, such as
+    // UnexpectedTypeException or ConstraintDefinitionException, are mistakes in the gateway's validation setup,
+    // and a violation of a return value is a mistake in the gateway's own result. Those give 500.
     @ExceptionHandler(ConstraintViolationException::class)
     fun handleConstraintViolation(
         ex: ConstraintViolationException,
         request: HttpServletRequest,
-    ): ResponseEntity<Any> {
+        response: HttpServletResponse,
+    ): ResponseEntity<Any>? {
+        val violations = ex.constraintViolations.orEmpty()
+        if (violations.any { violation -> violation.propertyPath.any { it.kind == ElementKind.RETURN_VALUE } }) {
+            return handleGeneric(ex, request, response)
+        }
         val message =
-            ex.constraintViolations
-                .map { listOfNotNull(it.propertyPath.lastOrNull()?.name, it.message).joinToString(": ") }
-                .sorted()
+            violations
+                .map { violation ->
+                    // A cross-parameter node is named "<cross-parameter>", which says nothing to the client.
+                    val name = violation.propertyPath.lastOrNull()?.takeIf { it.kind != ElementKind.CROSS_PARAMETER }
+                    listOfNotNull(name?.name, violation.message).joinToString(": ")
+                }.sorted()
                 .joinToString("; ")
-                .ifEmpty { "Ugyldig forespørsel. Se feltfeil for detaljer." }
-        return buildError(HttpStatus.BAD_REQUEST, message, request.requestURI)
+                .ifEmpty { INVALID_REQUEST }
+        return respond(ex, request, response, HttpStatus.BAD_REQUEST, message)
     }
 
     // Its subclass MaxUploadSizeExceededException gets 413 from the base class.
@@ -111,12 +128,13 @@ class GlobalExceptionHandler : ResponseEntityExceptionHandler() {
     fun handleMultipart(
         ex: MultipartException,
         request: HttpServletRequest,
-    ): ResponseEntity<Any> {
+        response: HttpServletResponse,
+    ): ResponseEntity<Any>? {
         if (!ex.isMalformedRequest()) {
-            return handleGeneric(ex, request)
+            return handleGeneric(ex, request, response)
         }
         log.warn("Malformed multipart request: {}", request.requestURI, ex)
-        return buildError(HttpStatus.BAD_REQUEST, "Ugyldig multipart-forespørsel.", request.requestURI)
+        return respond(ex, request, response, HttpStatus.BAD_REQUEST, "Ugyldig multipart-forespørsel.")
     }
 
     // Let Spring Security's ExceptionTranslationFilter answer, e.g. 403 when @PreAuthorize denies access.
@@ -127,18 +145,42 @@ class GlobalExceptionHandler : ResponseEntityExceptionHandler() {
     fun handleGeneric(
         ex: Exception,
         request: HttpServletRequest,
-    ): ResponseEntity<Any> {
+        response: HttpServletResponse,
+    ): ResponseEntity<Any>? {
         // The client went away or stalled, for example during an upload. Not a failure in the gateway.
         if (ex.isClientAbort()) {
             log.warn("Client disconnected while handling request: {} ({})", request.requestURI, ex.toString())
-            return buildError(HttpStatus.BAD_REQUEST, "Forespørselen ble avbrutt av klienten.", request.requestURI)
+            return respond(ex, request, response, HttpStatus.BAD_REQUEST, "Forespørselen ble avbrutt av klienten.")
         }
         log.error("Unexpected error while handling request: {}", request.requestURI, ex)
-        return buildError(
+        return respond(
+            ex,
+            request,
+            response,
             HttpStatus.INTERNAL_SERVER_ERROR,
             "En uventet feil oppsto. Prøv igjen senere.",
-            request.requestURI,
         )
+    }
+
+    // Log first, then call this: once the response is committed, the error body cannot be written.
+    private fun respond(
+        ex: Exception,
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+        status: HttpStatusCode,
+        message: String,
+    ): ResponseEntity<Any>? =
+        if (response.isCommitted) committed(ex, request.requestURI) else buildError(status, message, request.requestURI)
+
+    private fun committed(
+        ex: Exception,
+        path: String,
+    ): ResponseEntity<Any>? {
+        // A client abort is already logged, and is the usual reason the response was committed.
+        if (!ex.isClientAbort()) {
+            log.warn("Response already committed, no error response for request: {} ({})", path, ex.toString())
+        }
+        return null
     }
 
     private fun buildError(
@@ -162,7 +204,7 @@ class GlobalExceptionHandler : ResponseEntityExceptionHandler() {
             )
 
     private fun List<MessageSourceResolvable>.constraintMessages(): String =
-        joinToString("; ") { it.defaultMessage ?: "Ugyldig forespørsel. Se feltfeil for detaljer." }
+        joinToString("; ") { it.defaultMessage ?: INVALID_REQUEST }.ifEmpty { INVALID_REQUEST }
 
     private fun buildNotReadableMessage(ex: HttpMessageNotReadableException): String {
         val cause = ex.mostSpecificCause
@@ -220,4 +262,10 @@ class GlobalExceptionHandler : ResponseEntityExceptionHandler() {
         this is FileUploadException ||
             this is MultipartStream.MalformedStreamException ||
             this is MultipartStream.IllegalBoundaryException
+
+    private companion object {
+        const val INVALID_REQUEST = "Ugyldig forespørsel. Se feltfeil for detaljer."
+        val THROWN_ON_PURPOSE: Set<Class<out Exception>> =
+            setOf(ResponseStatusException::class.java, ErrorResponseException::class.java)
+    }
 }

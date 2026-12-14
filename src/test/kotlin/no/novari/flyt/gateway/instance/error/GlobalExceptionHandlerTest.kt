@@ -1,6 +1,7 @@
 package no.novari.flyt.gateway.instance.error
 
 import jakarta.servlet.ServletException
+import jakarta.validation.ConstraintViolationException
 import org.apache.catalina.connector.ClientAbortException
 import org.apache.tomcat.util.http.fileupload.FileUploadException
 import org.apache.tomcat.util.http.fileupload.InvalidFileNameException
@@ -12,7 +13,9 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.Arguments
 import org.junit.jupiter.params.provider.MethodSource
 import org.springframework.http.HttpStatus
+import org.springframework.http.ResponseEntity
 import org.springframework.mock.web.MockHttpServletRequest
+import org.springframework.mock.web.MockHttpServletResponse
 import org.springframework.web.multipart.MultipartException
 import java.io.EOFException
 import java.io.IOException
@@ -28,12 +31,46 @@ class GlobalExceptionHandlerTest {
         expectedStatus: HttpStatus,
     ) {
         val response =
-            GlobalExceptionHandler().handleMultipart(MultipartException("failed", cause), MockHttpServletRequest())
+            GlobalExceptionHandler().handleMultipart(
+                MultipartException("failed", cause),
+                MockHttpServletRequest(),
+                MockHttpServletResponse(),
+            )
 
-        assertThat(response.statusCode).isEqualTo(expectedStatus)
+        assertThat(response?.statusCode).isEqualTo(expectedStatus)
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("handlers")
+    fun `no error body once the response is committed`(
+        case: String,
+        handle: (GlobalExceptionHandler, MockHttpServletResponse) -> ResponseEntity<Any>?,
+    ) {
+        val response = MockHttpServletResponse().apply { setCommitted(true) }
+
+        assertThat(handle(GlobalExceptionHandler(), response)).isNull()
     }
 
     private companion object {
+        val request = MockHttpServletRequest()
+
+        @JvmStatic
+        fun handlers() =
+            listOf<Pair<String, (GlobalExceptionHandler, MockHttpServletResponse) -> ResponseEntity<Any>?>>(
+                "unexpected error" to { handler, response ->
+                    handler.handleGeneric(IllegalStateException("boom"), request, response)
+                },
+                "client abort" to { handler, response ->
+                    handler.handleGeneric(IllegalStateException(ClientAbortException()), request, response)
+                },
+                "malformed multipart" to { handler, response ->
+                    handler.handleMultipart(MultipartException("failed"), request, response)
+                },
+                "constraint violation" to { handler, response ->
+                    handler.handleConstraintViolation(ConstraintViolationException(emptySet()), request, response)
+                },
+            ).map { (case, handle) -> Arguments.of(case, handle) }
+
         @JvmStatic
         fun causes() =
             listOf(

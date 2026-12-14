@@ -1,12 +1,18 @@
 package no.novari.flyt.gateway.instance.error
 
+import jakarta.validation.Constraint
 import jakarta.validation.ConstraintDefinitionException
+import jakarta.validation.ConstraintValidator
+import jakarta.validation.ConstraintValidatorContext
 import jakarta.validation.ConstraintViolationException
+import jakarta.validation.Payload
 import jakarta.validation.UnexpectedTypeException
 import jakarta.validation.Valid
 import jakarta.validation.Validator
 import jakarta.validation.constraints.Min
 import jakarta.validation.constraints.NotBlank
+import jakarta.validation.constraintvalidation.SupportedValidationTarget
+import jakarta.validation.constraintvalidation.ValidationTarget
 import no.novari.flyt.gateway.instance.config.MultipartConfiguration
 import org.assertj.core.api.Assertions.assertThat
 import org.awaitility.Awaitility.await
@@ -38,6 +44,7 @@ import org.springframework.http.MediaType
 import org.springframework.http.client.HttpComponentsClientHttpRequestFactory
 import org.springframework.util.LinkedMultiValueMap
 import org.springframework.util.unit.DataSize
+import org.springframework.validation.annotation.Validated
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
@@ -52,6 +59,7 @@ import tools.jackson.databind.JsonNode
 import tools.jackson.databind.json.JsonMapper
 import java.net.Socket
 import java.time.Duration
+import kotlin.reflect.KClass
 
 /** The error matrix of the gateways' advice and size filter, through a real Tomcat that parses multipart. */
 @ExtendWith(OutputCaptureExtension::class)
@@ -85,6 +93,7 @@ class ErrorStatusHttpTest(
             "GET;    /status;            -;                 422",
             "GET;    /constraint-violation; -;              400",
             "GET;    /constraint-definition; -;             500",
+            "GET;    /return-value;      -;                 500",
             "GET;    /unexpected-type;   -;                 500",
             "GET;    /boom;              -;                 500",
             "GET;    /unwritable;        -;                 500",
@@ -186,6 +195,16 @@ class ErrorStatusHttpTest(
         assertThat(response.body?.get("message")?.asString()).isEqualTo("n: must be greater than or equal to 1")
     }
 
+    // Spring 7.1 throws only when a single parameter fails, so a cross-parameter violation shows up next to one.
+    @Test
+    fun `cross-parameter violation is in the message`() {
+        val response = exchange(HttpMethod.GET, "/range?from=-1&to=-5")
+
+        assertThat(response.status).isEqualTo(HttpStatus.BAD_REQUEST)
+        assertThat(response.body?.get("message")?.asString())
+            .isEqualTo("from: must be greater than or equal to 0; from must not be after to")
+    }
+
     @Test
     fun `constraint violation names the property`() {
         val response = exchange(HttpMethod.GET, "/constraint-violation")
@@ -201,6 +220,22 @@ class ErrorStatusHttpTest(
 
         assertThat(advised.body?.get("timestamp")?.isNumber).isTrue()
         assertThat(filtered.body?.get("timestamp")?.isNumber).isTrue()
+    }
+
+    @Test
+    fun `invalid controller result gives 500 and is logged`(output: CapturedOutput) {
+        val response = exchange(HttpMethod.GET, "/invalid-result")
+
+        assertThat(response.status).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR)
+        assertThat(output.out).contains("Unexpected error while handling request: /invalid-result")
+    }
+
+    @Test
+    fun `server error thrown on purpose is not logged again`(output: CapturedOutput) {
+        val response = exchange(HttpMethod.GET, "/server-error")
+
+        assertThat(response.status).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR)
+        assertThat(output.out).doesNotContain("Unexpected error while handling request: /server-error")
     }
 
     @Test
@@ -299,10 +334,51 @@ class ErrorStatusHttpTest(
         val value: String get() = throw IllegalStateException("cannot write")
     }
 
+    @Target(AnnotationTarget.FUNCTION)
+    @Retention(AnnotationRetention.RUNTIME)
+    @Constraint(validatedBy = [OrderedRangeValidator::class])
+    annotation class OrderedRange(
+        val message: String = "from must not be after to",
+        val groups: Array<KClass<*>> = [],
+        val payload: Array<KClass<out Payload>> = [],
+    )
+
+    @SupportedValidationTarget(ValidationTarget.PARAMETERS)
+    class OrderedRangeValidator : ConstraintValidator<OrderedRange, Array<Any?>> {
+        override fun isValid(
+            value: Array<Any?>,
+            context: ConstraintValidatorContext,
+        ): Boolean = (value[0] as Int) <= (value[1] as Int)
+    }
+
+    @Validated
+    open class TestService {
+        // A broken result is a mistake in the gateway, not in the request.
+        @Min(1)
+        open fun count(): Int = 0
+    }
+
     @RestController
     class TestController(
         private val validator: Validator,
+        private val service: TestService,
     ) {
+        @OrderedRange
+        @GetMapping("/range")
+        fun range(
+            // Spring MVC validates the method only when a parameter has a constraint.
+            @RequestParam @Min(0) from: Int,
+            @RequestParam to: Int,
+        ): Int = to - from
+
+        @GetMapping("/return-value")
+        fun returnValue(): Int = service.count()
+
+        // Spring MVC validates the result itself and throws HandlerMethodValidationException with 500.
+        @Min(1)
+        @GetMapping("/invalid-result")
+        fun invalidResult(): Int = 0
+
         @PostMapping("/json", consumes = [MediaType.APPLICATION_JSON_VALUE])
         fun json(
             @RequestBody @Valid payload: Payload,
@@ -325,6 +401,11 @@ class ErrorStatusHttpTest(
 
         @GetMapping("/status")
         fun status(): String = throw ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "Rejected")
+
+        // The processors log and then throw this.
+        @GetMapping("/server-error")
+        fun serverError(): String =
+            throw ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "General system error")
 
         @GetMapping("/nonstandard-status")
         fun nonstandardStatus(): String =
@@ -363,7 +444,13 @@ class ErrorStatusHttpTest(
     )
     class TestApplication {
         @Bean
-        fun testController(validator: Validator) = TestController(validator)
+        fun testService() = TestService()
+
+        @Bean
+        fun testController(
+            validator: Validator,
+            testService: TestService,
+        ) = TestController(validator, testService)
 
         @Bean
         fun globalExceptionHandler() = GlobalExceptionHandler()
