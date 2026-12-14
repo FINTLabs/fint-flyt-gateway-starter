@@ -14,6 +14,7 @@ import org.springframework.core.retry.RetryTemplate
 import org.springframework.http.ContentDisposition
 import org.springframework.http.HttpEntity
 import org.springframework.http.HttpHeaders
+import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.util.LinkedMultiValueMap
 import org.springframework.util.MultiValueMap
@@ -88,7 +89,7 @@ class FileClient(
                 statusText,
                 file.toDebugLogString(),
             )
-            throw FileUploadException(file, "HTTP $status $statusText")
+            throw FileUploadException(file, "HTTP $status $statusText", gatewayStatus = ex.gatewayStatus())
         } catch (ex: RestClientException) {
             log.debug(
                 "File upload failed before receiving HTTP response, attempt={}, uri={}, exceptionType={}, message={}, file={}",
@@ -156,7 +157,7 @@ class FileClient(
                 statusText,
                 file.toDebugLogString(),
             )
-            throw MultipartFileUploadException(file, "HTTP $status $statusText")
+            throw MultipartFileUploadException(file, "HTTP $status $statusText", gatewayStatus = ex.gatewayStatus())
         } catch (ex: RestClientException) {
             log.debug(
                 "Multipart file upload failed before receiving HTTP response, attempt={}, uri={}, " +
@@ -172,7 +173,10 @@ class FileClient(
         }
     }
 
-    /** Runs [upload] up to [MAX_ATTEMPTS] times, and gives the last failure to [recover]. */
+    /**
+     * Runs [upload] up to [MAX_ATTEMPTS] times while it fails on file-service's side, and gives the last failure to
+     * [recover].
+     */
     private fun withRetry(
         recover: (Throwable) -> Nothing,
         upload: (attempt: Int) -> UUID,
@@ -197,8 +201,8 @@ class FileClient(
             } ?: "Unknown error"
 
         log.debug(
-            "File upload retries exhausted, attempts={}, failureType={}, message={}, file={}",
-            MAX_ATTEMPTS,
+            "File upload failed, gatewayStatus={}, failureType={}, message={}, file={}",
+            ex.gatewayStatus(),
             ex::class.qualifiedName,
             message,
             file.toDebugLogString(),
@@ -208,6 +212,7 @@ class FileClient(
             file = file,
             postResponse = message,
             cause = ex.safeCauseForFileUpload(),
+            gatewayStatus = ex.gatewayStatus(),
         )
     }
 
@@ -223,8 +228,8 @@ class FileClient(
             } ?: "Unknown error"
 
         log.debug(
-            "Multipart file upload retries exhausted, attempts={}, failureType={}, message={}, file={}",
-            MAX_ATTEMPTS,
+            "Multipart file upload failed, gatewayStatus={}, failureType={}, message={}, file={}",
+            ex.gatewayStatus(),
             ex::class.qualifiedName,
             message,
             file.toDebugLogString(),
@@ -234,6 +239,7 @@ class FileClient(
             file = file,
             postResponse = message,
             cause = ex.safeCauseForFileUpload(),
+            gatewayStatus = ex.gatewayStatus(),
         )
     }
 
@@ -324,7 +330,7 @@ class FileClient(
         private const val MAX_ATTEMPTS = 5
 
         // Upload failures are thrown as FileUploadException or MultipartFileUploadException, others as
-        // RestClientException.
+        // RestClientException. Only failures on file-service's side (502) are retried.
         private val retryTemplate =
             RetryTemplate(
                 RetryPolicy
@@ -333,12 +339,33 @@ class FileClient(
                     .delay(Duration.ofSeconds(1))
                     .multiplier(2.0)
                     .maxDelay(Duration.ofSeconds(30))
-                    .includes(
-                        RestClientException::class.java,
-                        FileUploadException::class.java,
-                        MultipartFileUploadException::class.java,
-                    ).build(),
+                    .predicate { it.isRetryable() }
+                    .build(),
             )
         private val log = LoggerFactory.getLogger(FileClient::class.java)
+
+        /**
+         * 400 and 413 are caused by the client's file. Other 4xx are caused by the call between gateway and
+         * file-service. Everything else means file-service failed or could not be reached.
+         */
+        private fun RestClientResponseException.gatewayStatus(): HttpStatus =
+            when {
+                statusCode.value() == 400 -> HttpStatus.UNPROCESSABLE_CONTENT
+                statusCode.value() == 413 -> HttpStatus.CONTENT_TOO_LARGE
+                statusCode.is4xxClientError -> HttpStatus.INTERNAL_SERVER_ERROR
+                else -> HttpStatus.BAD_GATEWAY
+            }
+
+        private fun Throwable.isRetryable(): Boolean =
+            (this is RestClientException || this is FileUploadException || this is MultipartFileUploadException) &&
+                gatewayStatus() == HttpStatus.BAD_GATEWAY
+
+        private fun Throwable.gatewayStatus(): HttpStatus =
+            when (this) {
+                is FileUploadException -> gatewayStatus
+                is MultipartFileUploadException -> gatewayStatus
+                is RestClientResponseException -> gatewayStatus()
+                else -> HttpStatus.BAD_GATEWAY
+            }
     }
 }

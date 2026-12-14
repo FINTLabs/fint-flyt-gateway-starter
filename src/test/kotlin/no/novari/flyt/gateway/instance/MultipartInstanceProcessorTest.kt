@@ -1,5 +1,6 @@
 package no.novari.flyt.gateway.instance
 
+import no.novari.flyt.gateway.instance.exception.MultipartFileUploadException
 import no.novari.flyt.gateway.instance.kafka.InstanceErrorEventProducerService
 import no.novari.flyt.gateway.instance.kafka.ReceivedInstanceEventProducerService
 import no.novari.flyt.gateway.instance.model.Integration
@@ -21,6 +22,7 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
 import org.springframework.mock.web.MockMultipartFile
@@ -190,5 +192,32 @@ class MultipartInstanceProcessorTest {
         verify(instanceErrorEventProducerService, times(1)).publishInstanceRejectedErrorEvent(any(), any())
         verify(fileClient, never()).postFile(any<MultipartFileUpload>())
         verify(receivedInstanceEventProducerService, never()).publish(any(), any())
+    }
+
+    @Test
+    fun `file rejection keeps its status when the error event cannot be published`() {
+        val multipartFile = MockMultipartFile("document", "document.pdf", MediaType.APPLICATION_PDF_VALUE, ByteArray(1))
+        whenever(fileClient.postFile(any<MultipartFileUpload>())).thenAnswer { invocation ->
+            throw MultipartFileUploadException(
+                invocation.getArgument(0),
+                "HTTP 400",
+                gatewayStatus = HttpStatus.UNPROCESSABLE_CONTENT,
+            )
+        }
+        whenever(instanceErrorEventProducerService.publishMultipartFileUploadErrorEvent(any(), any()))
+            .thenThrow(IllegalStateException("Kafka is down"))
+        whenever(multipartInstanceMapper.map(any(), any(), any())).thenAnswer { invocation ->
+            invocation
+                .getArgument<(MultipartFileReference) -> UUID>(2)
+                .invoke(MultipartFileReference(partName = "document"))
+            instanceObject
+        }
+
+        val exception =
+            assertThrows<ResponseStatusException> {
+                multipartInstanceProcessor.processInstance(Any(), listOf(multipartFile))
+            }
+
+        assertThat(exception.statusCode).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT)
     }
 }

@@ -1,12 +1,17 @@
 package no.novari.flyt.gateway.instance
 
 import no.novari.flyt.gateway.instance.exception.FileUploadException
+import no.novari.flyt.gateway.instance.exception.MultipartFileUploadException
 import no.novari.flyt.gateway.instance.model.File
+import no.novari.flyt.gateway.instance.model.MultipartFileUpload
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
+import org.springframework.mock.web.MockMultipartFile
 import org.springframework.test.web.client.ExpectedCount
 import org.springframework.test.web.client.MockRestServiceServer
 import org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo
@@ -39,6 +44,48 @@ class FileClientRetryTest {
         val exception = assertThrows<FileUploadException> { fileClient.postFile(file()) }
 
         assertThat(exception).hasMessageContaining("HTTP 502")
+        assertThat(exception.gatewayStatus).isEqualTo(HttpStatus.BAD_GATEWAY)
+        server.verify()
+    }
+
+    @ParameterizedTest(name = "file-service {0} gives gateway {1} after one attempt")
+    @CsvSource(
+        "BAD_REQUEST, UNPROCESSABLE_CONTENT",
+        "CONTENT_TOO_LARGE, CONTENT_TOO_LARGE",
+        "UNAUTHORIZED, INTERNAL_SERVER_ERROR",
+        "FORBIDDEN, INTERNAL_SERVER_ERROR",
+        "NOT_FOUND, INTERNAL_SERVER_ERROR",
+        "METHOD_NOT_ALLOWED, INTERNAL_SERVER_ERROR",
+        "UNSUPPORTED_MEDIA_TYPE, INTERNAL_SERVER_ERROR",
+    )
+    fun `does not retry client errors`(
+        fileServiceStatus: HttpStatus,
+        gatewayStatus: HttpStatus,
+    ) {
+        server.expect(ExpectedCount.once(), requestTo(URL)).andRespond(withStatus(fileServiceStatus))
+
+        val exception = assertThrows<FileUploadException> { fileClient.postFile(file()) }
+
+        assertThat(exception.gatewayStatus).isEqualTo(gatewayStatus)
+        server.verify()
+    }
+
+    @Test
+    fun `does not retry a multipart upload that file-service rejects`() {
+        server.expect(ExpectedCount.once(), requestTo(URL)).andRespond(withStatus(HttpStatus.BAD_REQUEST))
+        val upload =
+            MultipartFileUpload(
+                name = "a.pdf",
+                sourceApplicationId = 123L,
+                sourceApplicationInstanceId = "instance",
+                type = MediaType.APPLICATION_PDF,
+                encoding = "binary",
+                multipartFile = MockMultipartFile("file", "a.pdf", MediaType.APPLICATION_PDF_VALUE, ByteArray(1)),
+            )
+
+        val exception = assertThrows<MultipartFileUploadException> { fileClient.postFile(upload) }
+
+        assertThat(exception.gatewayStatus).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT)
         server.verify()
     }
 
