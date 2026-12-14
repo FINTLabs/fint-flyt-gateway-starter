@@ -89,8 +89,11 @@ C4Component
   timeouts, with separate registrations per target service.
 - **Kafka:** producers use Boot's `KafkaTemplate`, topic names from `KafkaTopics` and the flyt-kafka header extensions.
   `KafkaConfiguration` declares the instance-error `NewTopic`. The starter registers no Kafka listeners.
-- **HTTP limits and errors:** `RequestSizeLimitFilter` rejects oversized requests. Multipart and Jackson configuration
-  set upload and string limits. `GlobalExceptionHandler` maps errors and preserves Spring MVC statuses such as 404/405.
+- **HTTP limits and errors:** `RequestSizeLimitFilter` rejects oversized requests with 413. Multipart and Jackson
+  configuration set upload and string limits. `GlobalExceptionHandler` extends `ResponseEntityExceptionHandler`, so
+  Spring MVC exceptions keep their status (such as 404, 405 with `Allow`, 413, 415). Errors that reach the advice,
+  and the filter's 413, have the `ErrorResponse` body (`timestamp`, `status`, `error`, `message`, `path`). Spring
+  Security answers 401 and 403 itself, and an error thrown in another filter gets Spring Boot's `/error` body.
 
 ## Auto-configuration
 

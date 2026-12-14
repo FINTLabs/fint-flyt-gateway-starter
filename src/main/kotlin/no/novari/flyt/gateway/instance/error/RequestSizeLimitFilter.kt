@@ -11,11 +11,15 @@ import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.util.unit.DataSize
 import org.springframework.web.filter.OncePerRequestFilter
+import tools.jackson.databind.json.JsonMapper
 import java.nio.charset.StandardCharsets
+import java.time.OffsetDateTime
 
 @Order(Ordered.HIGHEST_PRECEDENCE)
 class RequestSizeLimitFilter(
     @Value("\${novari.flyt.gateway-starter.max-request-size:100MB}") maxInMemorySize: DataSize,
+    // The application's JsonMapper, so the 413 is written like the other error responses.
+    private val jsonMapper: JsonMapper = JsonMapper(),
 ) : OncePerRequestFilter() {
     private val maxInMemoryBytes = maxInMemorySize.toBytes()
 
@@ -35,11 +39,20 @@ class RequestSizeLimitFilter(
                 maxInMemoryBytes,
             )
             discardRequestBody(request)
-            response.status = HttpStatus.CONTENT_TOO_LARGE.value()
+            val status = HttpStatus.CONTENT_TOO_LARGE
+            response.status = status.value()
             response.contentType = MediaType.APPLICATION_JSON_VALUE
             response.characterEncoding = StandardCharsets.UTF_8.name()
+            val body =
+                ErrorResponse(
+                    timestamp = OffsetDateTime.now(),
+                    status = status.value(),
+                    error = status.reasonPhrase,
+                    message = "Request payload exceeds configured limit.",
+                    path = request.requestURI,
+                )
             response.outputStream.use { output ->
-                output.write(ErrorResponseUtils.payloadTooLargeJson)
+                output.write(jsonMapper.writeValueAsBytes(body))
                 output.flush()
             }
             return
