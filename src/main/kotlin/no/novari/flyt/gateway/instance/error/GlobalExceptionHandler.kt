@@ -77,7 +77,7 @@ class GlobalExceptionHandler : ResponseEntityExceptionHandler() {
                     (body as? ProblemDetail)?.detail ?: (ex as? SpringErrorResponse)?.body?.detail
                 }
             }
-        return buildError(HttpStatus.valueOf(statusCode.value()), message, servletRequest.request.requestURI, headers)
+        return buildError(statusCode, message, servletRequest.request.requestURI, headers)
     }
 
     @ExceptionHandler(ValidationException::class)
@@ -123,7 +123,7 @@ class GlobalExceptionHandler : ResponseEntityExceptionHandler() {
     }
 
     private fun buildError(
-        status: HttpStatus,
+        status: HttpStatusCode,
         message: String?,
         path: String,
         headers: HttpHeaders = HttpHeaders.EMPTY,
@@ -135,7 +135,8 @@ class GlobalExceptionHandler : ResponseEntityExceptionHandler() {
                 ErrorResponse(
                     timestamp = OffsetDateTime.now(),
                     status = status.value(),
-                    error = status.reasonPhrase,
+                    // A status outside HttpStatus, such as 499 from a ResponseStatusException, has no reason phrase.
+                    error = HttpStatus.resolve(status.value())?.reasonPhrase ?: "Http Status ${status.value()}",
                     message = message,
                     path = path,
                 ),

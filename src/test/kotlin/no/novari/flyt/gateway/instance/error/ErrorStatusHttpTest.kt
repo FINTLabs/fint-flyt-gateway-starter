@@ -30,6 +30,7 @@ import org.springframework.http.HttpEntity
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpMethod
 import org.springframework.http.HttpStatus
+import org.springframework.http.HttpStatusCode
 import org.springframework.http.MediaType
 import org.springframework.http.client.HttpComponentsClientHttpRequestFactory
 import org.springframework.util.LinkedMultiValueMap
@@ -125,6 +126,16 @@ class ErrorStatusHttpTest(
     }
 
     @Test
+    fun `status outside HttpStatus keeps its code and gets an ErrorResponse`() {
+        val response = exchange(HttpMethod.GET, "/nonstandard-status")
+
+        assertThat(response.status.value()).isEqualTo(499)
+        assertThat(response.body?.get("status")?.asInt()).isEqualTo(499)
+        assertThat(response.body?.get("message")?.asString()).isEqualTo("Client closed request")
+        assertThat(response.body?.get("path")?.asString()).isEqualTo("/nonstandard-status")
+    }
+
+    @Test
     fun `unexpected error does not leak its message`() {
         val response = exchange(HttpMethod.GET, "/boom")
 
@@ -176,7 +187,7 @@ class ErrorStatusHttpTest(
         assertThat(response.headers.contentType?.isCompatibleWith(MediaType.APPLICATION_JSON)).isTrue()
         val body = response.body
         assertThat(body?.get("status")?.asInt()).isEqualTo(response.status.value())
-        assertThat(body?.get("error")?.asString()).isEqualTo(response.status.reasonPhrase)
+        assertThat(body?.get("error")?.asString()).isEqualTo(HttpStatus.valueOf(response.status.value()).reasonPhrase)
         assertThat(body?.get("path")?.asString()).isEqualTo(path)
         assertThat(body?.get("timestamp")).isNotNull
         assertThat(body?.has("message")).isTrue()
@@ -194,7 +205,7 @@ class ErrorStatusHttpTest(
         return request.exchange { _, response ->
             val bytes = response.body.readAllBytes()
             Response(
-                status = HttpStatus.valueOf(response.statusCode.value()),
+                status = response.statusCode,
                 headers = response.headers,
                 body = bytes.takeIf { it.isNotEmpty() }?.let { jsonMapper.readTree(it) },
             )
@@ -208,7 +219,7 @@ class ErrorStatusHttpTest(
     }
 
     private data class Response(
-        val status: HttpStatus,
+        val status: HttpStatusCode,
         val headers: HttpHeaders,
         val body: JsonNode?,
     )
@@ -246,6 +257,10 @@ class ErrorStatusHttpTest(
 
         @GetMapping("/status")
         fun status(): String = throw ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "Rejected")
+
+        @GetMapping("/nonstandard-status")
+        fun nonstandardStatus(): String =
+            throw ResponseStatusException(HttpStatusCode.valueOf(499), "Client closed request")
 
         @GetMapping("/validation")
         fun validation(): String = throw ValidationException("invalid")
