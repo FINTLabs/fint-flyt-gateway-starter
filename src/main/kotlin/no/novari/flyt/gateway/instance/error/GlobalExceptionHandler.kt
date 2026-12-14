@@ -1,8 +1,8 @@
 package no.novari.flyt.gateway.instance.error
 
 import jakarta.servlet.http.HttpServletRequest
-import jakarta.validation.UnexpectedTypeException
-import jakarta.validation.ValidationException
+import jakarta.validation.ConstraintViolationException
+import org.apache.catalina.connector.ClientAbortException
 import org.apache.tomcat.util.http.fileupload.FileUploadException
 import org.apache.tomcat.util.http.fileupload.InvalidFileNameException
 import org.apache.tomcat.util.http.fileupload.MultipartStream
@@ -18,6 +18,7 @@ import org.springframework.http.ResponseEntity
 import org.springframework.http.converter.HttpMessageNotReadableException
 import org.springframework.security.access.AccessDeniedException
 import org.springframework.security.core.AuthenticationException
+import org.springframework.validation.FieldError
 import org.springframework.web.ErrorResponseException
 import org.springframework.web.bind.MethodArgumentNotValidException
 import org.springframework.web.bind.annotation.ExceptionHandler
@@ -50,13 +51,17 @@ class GlobalExceptionHandler : ResponseEntityExceptionHandler() {
         request: WebRequest,
     ): ResponseEntity<Any>? {
         val servletRequest = (request as? ServletWebRequest) ?: return null
-        if (servletRequest.response?.isCommitted == true) {
-            return null
-        }
+        val path = servletRequest.request.requestURI
         // The base class answers some failures in the gateway itself with 500, such as an unwritable response,
         // without logging them. A ResponseStatusException is thrown on purpose and logged where it is thrown.
-        if (statusCode.is5xxServerError && ex !is ErrorResponseException) {
-            log.error("Unexpected error while handling request: {}", servletRequest.request.requestURI, ex)
+        if (ex.isClientAbort()) {
+            log.warn("Client disconnected while handling request: {} ({})", path, ex.toString())
+        } else if (statusCode.is5xxServerError && ex !is ErrorResponseException) {
+            log.error("Unexpected error while handling request: {}", path, ex)
+        }
+        if (servletRequest.response?.isCommitted == true) {
+            log.warn("Response already committed, no error response for request: {} ({})", path, ex.toString())
+            return null
         }
         val message =
             when (ex) {
@@ -65,7 +70,12 @@ class GlobalExceptionHandler : ResponseEntityExceptionHandler() {
                 }
 
                 is HandlerMethodValidationException -> {
-                    ex.allErrors.constraintMessages()
+                    ex.parameterValidationResults.joinToString("; ") { result ->
+                        result.resolvableErrors.joinToString("; ") { error ->
+                            val name = (error as? FieldError)?.field ?: result.methodParameter.parameterName
+                            listOfNotNull(name, error.defaultMessage).joinToString(": ")
+                        }
+                    }
                 }
 
                 is HttpMessageNotReadableException -> {
@@ -77,19 +87,23 @@ class GlobalExceptionHandler : ResponseEntityExceptionHandler() {
                     (body as? ProblemDetail)?.detail ?: (ex as? SpringErrorResponse)?.body?.detail
                 }
             }
-        return buildError(statusCode, message, servletRequest.request.requestURI, headers)
+        return buildError(statusCode, message, path, headers)
     }
 
-    @ExceptionHandler(ValidationException::class)
-    fun handleValidationException(
-        ex: ValidationException,
+    // Only a violation is caused by the request. Other ValidationExceptions, such as UnexpectedTypeException or
+    // ConstraintDefinitionException, are mistakes in the gateway's validation setup and give 500.
+    @ExceptionHandler(ConstraintViolationException::class)
+    fun handleConstraintViolation(
+        ex: ConstraintViolationException,
         request: HttpServletRequest,
     ): ResponseEntity<Any> {
-        // A constraint on a type it cannot validate is a mistake in the gateway, not in the request.
-        if (ex is UnexpectedTypeException) {
-            return handleGeneric(ex, request)
-        }
-        return buildError(HttpStatus.BAD_REQUEST, "Ugyldig forespørsel. Se feltfeil for detaljer.", request.requestURI)
+        val message =
+            ex.constraintViolations
+                .map { listOfNotNull(it.propertyPath.lastOrNull()?.name, it.message).joinToString(": ") }
+                .sorted()
+                .joinToString("; ")
+                .ifEmpty { "Ugyldig forespørsel. Se feltfeil for detaljer." }
+        return buildError(HttpStatus.BAD_REQUEST, message, request.requestURI)
     }
 
     // Its subclass MaxUploadSizeExceededException gets 413 from the base class.
@@ -114,6 +128,11 @@ class GlobalExceptionHandler : ResponseEntityExceptionHandler() {
         ex: Exception,
         request: HttpServletRequest,
     ): ResponseEntity<Any> {
+        // The client went away or stalled, for example during an upload. Not a failure in the gateway.
+        if (ex.isClientAbort()) {
+            log.warn("Client disconnected while handling request: {} ({})", request.requestURI, ex.toString())
+            return buildError(HttpStatus.BAD_REQUEST, "Forespørselen ble avbrutt av klienten.", request.requestURI)
+        }
         log.error("Unexpected error while handling request: {}", request.requestURI, ex)
         return buildError(
             HttpStatus.INTERNAL_SERVER_ERROR,
@@ -185,6 +204,16 @@ class GlobalExceptionHandler : ResponseEntityExceptionHandler() {
             cause == null ||
                 chain.any { it.isParserVerdict() || it is InvalidFileNameException || it is IllegalArgumentException }
         return clientError && !ioFailure
+    }
+
+    /**
+     * Tomcat's signal that reading from or writing to the client failed: it disconnected or stalled. Not Spring's
+     * DisconnectedClientHelper, which also matches any EOFException or "broken pipe", such as from another
+     * upstream call.
+     */
+    private fun Throwable.isClientAbort(): Boolean {
+        val seen = mutableSetOf<Throwable>()
+        return generateSequence(this) { it.cause }.takeWhile(seen::add).any { it is ClientAbortException }
     }
 
     private fun Throwable.isParserVerdict(): Boolean =

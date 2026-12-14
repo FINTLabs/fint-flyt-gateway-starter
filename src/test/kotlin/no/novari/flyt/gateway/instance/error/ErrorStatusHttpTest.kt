@@ -1,12 +1,15 @@
 package no.novari.flyt.gateway.instance.error
 
+import jakarta.validation.ConstraintDefinitionException
+import jakarta.validation.ConstraintViolationException
 import jakarta.validation.UnexpectedTypeException
 import jakarta.validation.Valid
-import jakarta.validation.ValidationException
+import jakarta.validation.Validator
 import jakarta.validation.constraints.Min
 import jakarta.validation.constraints.NotBlank
 import no.novari.flyt.gateway.instance.config.MultipartConfiguration
 import org.assertj.core.api.Assertions.assertThat
+import org.awaitility.Awaitility.await
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.params.ParameterizedTest
@@ -47,6 +50,8 @@ import org.springframework.web.multipart.MultipartFile
 import org.springframework.web.server.ResponseStatusException
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.json.JsonMapper
+import java.net.Socket
+import java.time.Duration
 
 /** The error matrix of the gateways' advice and size filter, through a real Tomcat that parses multipart. */
 @ExtendWith(OutputCaptureExtension::class)
@@ -56,6 +61,8 @@ import tools.jackson.databind.json.JsonMapper
     properties = [
         "novari.flyt.gateway-starter.max-request-size=16KB",
         "spring.servlet.multipart.max-file-size=1KB",
+        // Differs from Jackson's default, so the test shows which JsonMapper writes an error.
+        "spring.jackson.datatype.datetime.write-dates-as-timestamps=true",
     ],
 )
 class ErrorStatusHttpTest(
@@ -76,7 +83,8 @@ class ErrorStatusHttpTest(
             "GET;    /min?n=0;           -;                 400",
             "GET;    /min;               -;                 400",
             "GET;    /status;            -;                 422",
-            "GET;    /validation;        -;                 400",
+            "GET;    /constraint-violation; -;              400",
+            "GET;    /constraint-definition; -;             500",
             "GET;    /unexpected-type;   -;                 500",
             "GET;    /boom;              -;                 500",
             "GET;    /unwritable;        -;                 500",
@@ -172,6 +180,53 @@ class ErrorStatusHttpTest(
     }
 
     @Test
+    fun `method validation names the parameter`() {
+        val response = exchange(HttpMethod.GET, "/min?n=0")
+
+        assertThat(response.body?.get("message")?.asString()).isEqualTo("n: must be greater than or equal to 1")
+    }
+
+    @Test
+    fun `constraint violation names the property`() {
+        val response = exchange(HttpMethod.GET, "/constraint-violation")
+
+        assertThat(response.body?.get("message")?.asString()).isEqualTo("n: must be greater than or equal to 1")
+    }
+
+    @Test
+    fun `size filter uses the application's JSON settings`() {
+        val filtered =
+            exchange(HttpMethod.POST, "/json", MediaType.APPLICATION_JSON, ByteArray(32 * 1024) { ' '.code.toByte() })
+        val advised = exchange(HttpMethod.GET, "/status")
+
+        assertThat(advised.body?.get("timestamp")?.isNumber).isTrue()
+        assertThat(filtered.body?.get("timestamp")?.isNumber).isTrue()
+    }
+
+    @Test
+    fun `failure after the response is committed is logged`(output: CapturedOutput) {
+        runCatching { exchange(HttpMethod.GET, "/committed") }
+
+        assertThat(output.out).contains("Unexpected error while handling request: /committed")
+    }
+
+    @Test
+    fun `client that disconnects during an upload is not logged as an error`(output: CapturedOutput) {
+        Socket("localhost", port).use { socket ->
+            val head =
+                "POST /multipart HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary=b\r\n" +
+                    "Content-Length: 8000\r\n\r\n--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a\"\r\n\r\nabc"
+            socket.getOutputStream().write(head.toByteArray())
+            socket.getOutputStream().flush()
+        }
+
+        await().atMost(Duration.ofSeconds(5)).untilAsserted {
+            assertThat(output.out).contains("Client disconnected while handling request: /multipart")
+        }
+        assertThat(output.out).doesNotContain("Unexpected error while handling request: /multipart")
+    }
+
+    @Test
     fun `body above the request limit gives 413`() {
         val response =
             exchange(HttpMethod.POST, "/json", MediaType.APPLICATION_JSON, ByteArray(32 * 1024) { ' '.code.toByte() })
@@ -229,12 +284,25 @@ class ErrorStatusHttpTest(
         val name: String,
     )
 
+    data class Limits(
+        @field:Min(1)
+        val n: Int,
+    )
+
+    // The first value fills the response buffer, so the response is committed when the second one fails.
+    class CommittedThenFailing {
+        val first: String = "x".repeat(64 * 1024)
+        val second: String get() = throw IllegalStateException("cannot write")
+    }
+
     class Unwritable {
         val value: String get() = throw IllegalStateException("cannot write")
     }
 
     @RestController
-    class TestController {
+    class TestController(
+        private val validator: Validator,
+    ) {
         @PostMapping("/json", consumes = [MediaType.APPLICATION_JSON_VALUE])
         fun json(
             @RequestBody @Valid payload: Payload,
@@ -262,8 +330,14 @@ class ErrorStatusHttpTest(
         fun nonstandardStatus(): String =
             throw ResponseStatusException(HttpStatusCode.valueOf(499), "Client closed request")
 
-        @GetMapping("/validation")
-        fun validation(): String = throw ValidationException("invalid")
+        @GetMapping("/constraint-violation")
+        fun constraintViolation(): String = throw ConstraintViolationException(validator.validate(Limits(0)))
+
+        @GetMapping("/constraint-definition")
+        fun constraintDefinition(): String = throw ConstraintDefinitionException("invalid constraint")
+
+        @GetMapping("/committed")
+        fun committed(): CommittedThenFailing = CommittedThenFailing()
 
         @GetMapping("/unexpected-type")
         fun unexpectedType(): String = throw UnexpectedTypeException("no validator for type")
@@ -289,13 +363,14 @@ class ErrorStatusHttpTest(
     )
     class TestApplication {
         @Bean
-        fun testController() = TestController()
+        fun testController(validator: Validator) = TestController(validator)
 
         @Bean
         fun globalExceptionHandler() = GlobalExceptionHandler()
 
         @Bean
-        fun requestSizeLimitFilter() = RequestSizeLimitFilter(DataSize.ofKilobytes(16))
+        fun requestSizeLimitFilter(jsonMapper: JsonMapper) =
+            RequestSizeLimitFilter(DataSize.ofKilobytes(16), jsonMapper)
     }
 
     private companion object {

@@ -18,6 +18,7 @@ import no.novari.flyt.gateway.metadata.model.IntegrationMetadata
 import no.novari.flyt.kafka.model.InstanceErrorEvent
 import no.novari.flyt.security.FlytSecurityProperties
 import no.novari.kafka.starter.topic.KafkaTopics
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.autoconfigure.AutoConfiguration
@@ -26,6 +27,7 @@ import org.springframework.context.annotation.Bean
 import org.springframework.kafka.core.KafkaTemplate
 import org.springframework.util.unit.DataSize
 import org.springframework.web.client.RestClient
+import tools.jackson.databind.json.JsonMapper
 
 @AutoConfiguration
 class GatewayAutoConfiguration {
@@ -116,7 +118,8 @@ class GatewayAutoConfiguration {
     @ConditionalOnMissingBean
     fun requestSizeLimitFilter(
         @Value("\${novari.flyt.gateway-starter.max-request-size:100MB}") maxRequestSize: DataSize,
-    ): RequestSizeLimitFilter = RequestSizeLimitFilter(maxRequestSize)
+        jsonMapper: ObjectProvider<JsonMapper>,
+    ): RequestSizeLimitFilter = RequestSizeLimitFilter(maxRequestSize, jsonMapper.getIfAvailable { JsonMapper() })
 
     @Bean
     @ConditionalOnMissingBean

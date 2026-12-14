@@ -1,6 +1,7 @@
 package no.novari.flyt.gateway.instance.error
 
 import jakarta.servlet.ServletException
+import org.apache.catalina.connector.ClientAbortException
 import org.apache.tomcat.util.http.fileupload.FileUploadException
 import org.apache.tomcat.util.http.fileupload.InvalidFileNameException
 import org.apache.tomcat.util.http.fileupload.MultipartStream
@@ -13,7 +14,9 @@ import org.junit.jupiter.params.provider.MethodSource
 import org.springframework.http.HttpStatus
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.web.multipart.MultipartException
+import java.io.EOFException
 import java.io.IOException
+import java.net.SocketException
 
 /** Cause chains from the multipart parsers, including server failures that an HTTP test cannot produce. */
 class GlobalExceptionHandlerTest {
@@ -69,6 +72,16 @@ class GlobalExceptionHandlerTest {
                 Arguments.of(
                     "missing upload folder",
                     IOException("invalid location"),
+                    HttpStatus.INTERNAL_SERVER_ERROR,
+                ),
+                Arguments.of(
+                    "client disconnected",
+                    IOFileUploadException("failed", ClientAbortException(EOFException())),
+                    HttpStatus.BAD_REQUEST,
+                ),
+                Arguments.of(
+                    "upstream broken pipe",
+                    IOFileUploadException("failed", SocketException("Broken pipe")),
                     HttpStatus.INTERNAL_SERVER_ERROR,
                 ),
                 Arguments.of("out of memory", OutOfMemoryError(), HttpStatus.INTERNAL_SERVER_ERROR),

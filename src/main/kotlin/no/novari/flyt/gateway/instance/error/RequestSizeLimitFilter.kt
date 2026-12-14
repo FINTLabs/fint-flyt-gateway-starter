@@ -18,6 +18,8 @@ import java.time.OffsetDateTime
 @Order(Ordered.HIGHEST_PRECEDENCE)
 class RequestSizeLimitFilter(
     @Value("\${novari.flyt.gateway-starter.max-request-size:100MB}") maxInMemorySize: DataSize,
+    // The application's JsonMapper, so the 413 is written like the other error responses.
+    private val jsonMapper: JsonMapper = JsonMapper(),
 ) : OncePerRequestFilter() {
     private val maxInMemoryBytes = maxInMemorySize.toBytes()
 
@@ -71,6 +73,5 @@ class RequestSizeLimitFilter(
 
     companion object {
         private val log = LoggerFactory.getLogger(RequestSizeLimitFilter::class.java)
-        private val jsonMapper = JsonMapper()
     }
 }
