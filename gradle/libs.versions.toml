@@ -6,7 +6,7 @@ kotlin-stdlib = "2.4.21"
 flyt-kafka = "8.0.0"
 flyt-security-starter = "1.0.0"
 mockito-kotlin = "6.4.0"
-ktlint-gradle = "14.2.0"
+ktlint-gradle = "15.0.1"
 ktlint-cli = "1.8.0"
 logback = "1.6.8"
 
