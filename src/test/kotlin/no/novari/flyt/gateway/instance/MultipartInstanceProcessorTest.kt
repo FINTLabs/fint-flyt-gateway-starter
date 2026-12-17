@@ -220,4 +220,18 @@ class MultipartInstanceProcessorTest {
 
         assertThat(exception.statusCode).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT)
     }
+
+    @Test
+    fun `invalid media type from the instance rejects it with 422`() {
+        whenever(multipartInstanceMapper.map(any(), any(), any())).thenAnswer { MediaType.parseMediaType("pdf") }
+
+        val exception =
+            assertThrows<ResponseStatusException> {
+                multipartInstanceProcessor.processInstance(Any(), emptyList())
+            }
+
+        assertThat(exception.statusCode.value()).isEqualTo(422)
+        verify(instanceErrorEventProducerService, times(1)).publishInstanceRejectedErrorEvent(any(), any())
+        verify(receivedInstanceEventProducerService, never()).publish(any(), any())
+    }
 }

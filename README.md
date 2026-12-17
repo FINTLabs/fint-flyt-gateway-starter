@@ -105,6 +105,10 @@ class IncomingInstanceMapper : InstanceMapper<IncomingInstance> {
 }
 ```
 
+The mapper rejects an instance with invalid data by throwing a subclass of `AbstractInstanceRejectedException`: the
+client gets 422 and Flyt an instance-rejected event. An `InvalidMediaTypeException` from the mapper, such as from
+`MediaType.parseMediaType` on a media type the instance gave, is rejected the same way. Other exceptions give 500.
+
 If your integration id is fixed, you can use the overload that accepts a constant:
 
 ```kotlin
@@ -249,8 +253,9 @@ The gateway needs two OAuth clients (`NamOAuthClientApplicationResource`, `clien
 | `history-service`    | `fint-flyt-authorization-oauth2-client` | `GET /api/intern-klient/archive-instance-id` |
 
 The registration ids are fixed. A 404 from intgr-conf-service or history-service is returned as `null`. Other errors are
-thrown. Add an `authorization-service` registration only if the gateway uses
-[`FlytAccess`](https://github.com/FINTLabs/fint-flyt-security-starter#access-to-source-applications).
+thrown. `HistoryClient` throws a failure on history-service's side, or no response, as a `ResponseStatusException` with
+502, so a gateway's status endpoint answers 502 without its own error handling. Add an `authorization-service`
+registration only if the gateway uses [`FlytAccess`](https://github.com/FINTLabs/fint-flyt-security-starter#access-to-source-applications).
 
 `fint-flyt-authorization-oauth2-client` is the shared OAuth client for internal calls between FLYT services, because
 namerator does not create new NAM clients. The registrations stay separate per target service, so each can get its own
