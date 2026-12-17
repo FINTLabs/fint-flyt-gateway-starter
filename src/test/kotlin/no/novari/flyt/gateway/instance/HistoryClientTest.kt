@@ -17,8 +17,10 @@ import org.springframework.test.web.client.match.MockRestRequestMatchers.method
 import org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo
 import org.springframework.test.web.client.response.MockRestResponseCreators.withStatus
 import org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess
-import org.springframework.web.client.HttpServerErrorException
+import org.springframework.web.client.HttpClientErrorException
 import org.springframework.web.client.RestClient
+import org.springframework.web.server.ResponseStatusException
+import java.io.IOException
 
 class HistoryClientTest {
     private val baseUrl = "http://fint-flyt-history-service:8080/beta/afk-no/api/intern-klient"
@@ -70,11 +72,31 @@ class HistoryClientTest {
     }
 
     @Test
-    fun `server error is thrown`() {
+    fun `server error is thrown as bad gateway`() {
         server
             .expect(requestTo("$baseUrl/archive-instance-id?sourceApplicationId=4&sourceApplicationInstanceId=123"))
-            .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR))
+            .andRespond(withStatus(HttpStatus.SERVICE_UNAVAILABLE))
 
-        assertThrows<HttpServerErrorException> { client.getArchiveInstanceId(4, "123") }
+        val exception = assertThrows<ResponseStatusException> { client.getArchiveInstanceId(4, "123") }
+        assertThat(exception.statusCode).isEqualTo(HttpStatus.BAD_GATEWAY)
+    }
+
+    @Test
+    fun `no response is thrown as bad gateway`() {
+        server
+            .expect(requestTo("$baseUrl/archive-instance-id?sourceApplicationId=4&sourceApplicationInstanceId=123"))
+            .andRespond { throw IOException("Connection refused") }
+
+        val exception = assertThrows<ResponseStatusException> { client.getArchiveInstanceId(4, "123") }
+        assertThat(exception.statusCode).isEqualTo(HttpStatus.BAD_GATEWAY)
+    }
+
+    @Test
+    fun `client error other than 404 is thrown as is`() {
+        server
+            .expect(requestTo("$baseUrl/archive-instance-id?sourceApplicationId=4&sourceApplicationInstanceId=123"))
+            .andRespond(withStatus(HttpStatus.FORBIDDEN))
+
+        assertThrows<HttpClientErrorException.Forbidden> { client.getArchiveInstanceId(4, "123") }
     }
 }

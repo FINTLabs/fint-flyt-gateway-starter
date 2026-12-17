@@ -4,6 +4,7 @@ import no.novari.flyt.gateway.instance.exception.AbstractInstanceRejectedExcepti
 import no.novari.flyt.gateway.instance.exception.IntegrationDeactivatedException
 import no.novari.flyt.gateway.instance.exception.MultipartFileUploadException
 import no.novari.flyt.gateway.instance.exception.NoIntegrationException
+import no.novari.flyt.gateway.instance.exception.rejectingInvalidMediaType
 import no.novari.flyt.gateway.instance.kafka.InstanceErrorEventProducerService
 import no.novari.flyt.gateway.instance.kafka.ReceivedInstanceEventProducerService
 import no.novari.flyt.gateway.instance.model.Integration
@@ -119,20 +120,22 @@ class MultipartInstanceProcessor<T : Any>(
         return try {
             val multipartFileParts = MultipartFileParts(multipartFiles)
             val instanceObject =
-                multipartInstanceMapper.map(
-                    sourceApplicationId,
-                    incomingInstance,
-                ) { fileReference ->
-                    val multipartFile = multipartFileParts.resolve(fileReference)
-                    val fileUpload =
-                        fileReference.toMultipartFileUpload(
-                            sourceApplicationId = sourceApplicationId,
-                            sourceApplicationInstanceId = sourceApplicationInstanceId,
-                            multipartFile = multipartFile,
-                        )
-                    fileClient
-                        .postFile(fileUpload)
-                        .also(fileIds::add)
+                rejectingInvalidMediaType {
+                    multipartInstanceMapper.map(
+                        sourceApplicationId,
+                        incomingInstance,
+                    ) { fileReference ->
+                        val multipartFile = multipartFileParts.resolve(fileReference)
+                        val fileUpload =
+                            fileReference.toMultipartFileUpload(
+                                sourceApplicationId = sourceApplicationId,
+                                sourceApplicationInstanceId = sourceApplicationInstanceId,
+                                multipartFile = multipartFile,
+                            )
+                        fileClient
+                            .postFile(fileUpload)
+                            .also(fileIds::add)
+                    }
                 }
             receivedInstanceEventProducerService.publish(headers, instanceObject)
             ResponseEntity.accepted().build()

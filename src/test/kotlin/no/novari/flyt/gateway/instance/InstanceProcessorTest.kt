@@ -19,11 +19,13 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import org.springframework.http.HttpStatus
+import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
 import org.springframework.web.server.ResponseStatusException
 import java.util.UUID
@@ -212,5 +214,18 @@ class InstanceProcessorTest {
         val exception = assertThrows<ResponseStatusException> { instanceProcessor.processInstance(Any()) }
 
         assertThat(exception.statusCode).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT)
+    }
+
+    @Test
+    fun `invalid media type from the instance rejects it with 422`() {
+        whenever(instanceMapper.map(any(), any(), any())).thenAnswer { MediaType.parseMediaType("pdf") }
+
+        val exception = assertThrows<ResponseStatusException> { instanceProcessor.processInstance(Any()) }
+
+        assertThat(exception.statusCode).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT)
+        assertThat(exception.reason).isEqualTo("Invalid media type 'pdf'")
+        verify(instanceErrorEventProducerService).publishInstanceRejectedErrorEvent(any(), any())
+        verify(instanceErrorEventProducerService, never()).publishGeneralSystemErrorEvent(any())
+        verifyNoInteractions(receivedInstanceEventProducerService)
     }
 }

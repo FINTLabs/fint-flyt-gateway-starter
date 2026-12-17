@@ -4,6 +4,7 @@ import no.novari.flyt.gateway.instance.exception.AbstractInstanceRejectedExcepti
 import no.novari.flyt.gateway.instance.exception.FileUploadException
 import no.novari.flyt.gateway.instance.exception.IntegrationDeactivatedException
 import no.novari.flyt.gateway.instance.exception.NoIntegrationException
+import no.novari.flyt.gateway.instance.exception.rejectingInvalidMediaType
 import no.novari.flyt.gateway.instance.kafka.InstanceErrorEventProducerService
 import no.novari.flyt.gateway.instance.kafka.ReceivedInstanceEventProducerService
 import no.novari.flyt.gateway.instance.model.Integration
@@ -109,13 +110,15 @@ class InstanceProcessor<T : Any>(
 
         return try {
             val instanceObject =
-                instanceMapper.map(
-                    sourceApplicationId,
-                    incomingInstance,
-                ) { file ->
-                    fileClient
-                        .postFile(file)
-                        .also(fileIds::add)
+                rejectingInvalidMediaType {
+                    instanceMapper.map(
+                        sourceApplicationId,
+                        incomingInstance,
+                    ) { file ->
+                        fileClient
+                            .postFile(file)
+                            .also(fileIds::add)
+                    }
                 }
             receivedInstanceEventProducerService.publish(headers, instanceObject)
             ResponseEntity.accepted().build()
