@@ -17,6 +17,7 @@ import org.mockito.Mockito.never
 import org.mockito.MockitoAnnotations
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.times
@@ -233,5 +234,66 @@ class MultipartInstanceProcessorTest {
         assertThat(exception.statusCode.value()).isEqualTo(422)
         verify(instanceErrorEventProducerService, times(1)).publishInstanceRejectedErrorEvent(any(), any())
         verify(receivedInstanceEventProducerService, never()).publish(any(), any())
+    }
+
+    @Test
+    fun `invalid instance keeps 422 when the error event cannot be published`() {
+        kafkaIsDown()
+        whenever(
+            instanceValidationService.validate(any()),
+        ).thenReturn(listOf(InstanceValidationService.Error("f", "m")))
+
+        assertStatus(HttpStatus.UNPROCESSABLE_CONTENT)
+    }
+
+    @Test
+    fun `missing integration keeps 422 when the error event cannot be published`() {
+        kafkaIsDown()
+        whenever(intgrConfClient.getIntegration(any())).thenReturn(null)
+
+        assertStatus(HttpStatus.UNPROCESSABLE_CONTENT)
+    }
+
+    @Test
+    fun `deactivated integration keeps 422 when the error event cannot be published`() {
+        kafkaIsDown()
+        val deactivated = mock<Integration>()
+        whenever(deactivated.state).thenReturn(Integration.State.DEACTIVATED)
+        whenever(intgrConfClient.getIntegration(any())).thenReturn(deactivated)
+
+        assertStatus(HttpStatus.UNPROCESSABLE_CONTENT)
+    }
+
+    @Test
+    fun `invalid media type keeps 422 when the error event cannot be published`() {
+        kafkaIsDown()
+        whenever(multipartInstanceMapper.map(any(), any(), any())).thenAnswer { MediaType.parseMediaType("pdf") }
+
+        assertStatus(HttpStatus.UNPROCESSABLE_CONTENT)
+    }
+
+    @Test
+    fun `system error keeps 500 and its cause when the error event cannot be published`() {
+        kafkaIsDown()
+        val failure = IllegalStateException("Mapper failed")
+        whenever(multipartInstanceMapper.map(any(), any(), any())).thenThrow(failure)
+
+        assertThat(assertStatus(HttpStatus.INTERNAL_SERVER_ERROR).cause).isSameAs(failure)
+    }
+
+    private fun kafkaIsDown() {
+        val down = IllegalStateException("Kafka is down")
+        doThrow(down).whenever(instanceErrorEventProducerService).publishInstanceValidationErrorEvent(any(), any())
+        doThrow(down).whenever(instanceErrorEventProducerService).publishInstanceRejectedErrorEvent(any(), any())
+        doThrow(down).whenever(instanceErrorEventProducerService).publishNoIntegrationFoundErrorEvent(any(), any())
+        doThrow(down).whenever(instanceErrorEventProducerService).publishIntegrationDeactivatedErrorEvent(any(), any())
+        doThrow(down).whenever(instanceErrorEventProducerService).publishGeneralSystemErrorEvent(any())
+    }
+
+    private fun assertStatus(expected: HttpStatus): ResponseStatusException {
+        val exception =
+            assertThrows<ResponseStatusException> { multipartInstanceProcessor.processInstance(Any(), emptyList()) }
+        assertThat(exception.statusCode).isEqualTo(expected)
+        return exception
     }
 }

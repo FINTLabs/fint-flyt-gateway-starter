@@ -108,6 +108,7 @@ class IncomingInstanceMapper : InstanceMapper<IncomingInstance> {
 The mapper rejects an instance with invalid data by throwing a subclass of `AbstractInstanceRejectedException`: the
 client gets 422 and Flyt an instance-rejected event. An `InvalidMediaTypeException` from the mapper, such as from
 `MediaType.parseMediaType` on a media type the instance gave, is rejected the same way. Other exceptions give 500.
+Each failure publishes an error event to Kafka. If that fails, it is logged, and the client still gets the status above.
 
 If your integration id is fixed, you can use the overload that accepts a constant:
 

@@ -98,7 +98,7 @@ class MultipartInstanceProcessor<T : Any>(
                 }
             }
         } catch (e: InstanceValidationException) {
-            instanceErrorEventProducerService.publishInstanceValidationErrorEvent(headers, e)
+            publishErrorEvent(log) { instanceErrorEventProducerService.publishInstanceValidationErrorEvent(headers, e) }
             throw ResponseStatusException(
                 HttpStatus.UNPROCESSABLE_CONTENT,
                 buildString {
@@ -107,13 +107,15 @@ class MultipartInstanceProcessor<T : Any>(
                 },
             )
         } catch (e: NoIntegrationException) {
-            instanceErrorEventProducerService.publishNoIntegrationFoundErrorEvent(headers, e)
+            publishErrorEvent(log) { instanceErrorEventProducerService.publishNoIntegrationFoundErrorEvent(headers, e) }
             throw ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, e.message)
         } catch (e: IntegrationDeactivatedException) {
-            instanceErrorEventProducerService.publishIntegrationDeactivatedErrorEvent(headers, e)
+            publishErrorEvent(log) {
+                instanceErrorEventProducerService.publishIntegrationDeactivatedErrorEvent(headers, e)
+            }
             throw ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, e.message)
         } catch (e: RuntimeException) {
-            instanceErrorEventProducerService.publishGeneralSystemErrorEvent(headers)
+            publishErrorEvent(log) { instanceErrorEventProducerService.publishGeneralSystemErrorEvent(headers) }
             throw e
         }
 
@@ -141,20 +143,17 @@ class MultipartInstanceProcessor<T : Any>(
             ResponseEntity.accepted().build()
         } catch (e: AbstractInstanceRejectedException) {
             log.error("Instance receival error", e)
-            instanceErrorEventProducerService.publishInstanceRejectedErrorEvent(headers, e)
+            publishErrorEvent(log) { instanceErrorEventProducerService.publishInstanceRejectedErrorEvent(headers, e) }
             throw ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, e.message, e)
         } catch (e: MultipartFileUploadException) {
             log.error("File upload error", e)
-            // The client gets the file status even when the error event cannot be published.
-            try {
+            publishErrorEvent(log) {
                 instanceErrorEventProducerService.publishMultipartFileUploadErrorEvent(headers, e)
-            } catch (publishException: Exception) {
-                log.error("Could not publish file upload error event", publishException)
             }
             throw ResponseStatusException(e.gatewayStatus, e.message, e)
         } catch (e: Exception) {
             log.error("General system error", e)
-            instanceErrorEventProducerService.publishGeneralSystemErrorEvent(headers)
+            publishErrorEvent(log) { instanceErrorEventProducerService.publishGeneralSystemErrorEvent(headers) }
             throw ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "General system error", e)
         }
     }
