@@ -2,8 +2,10 @@ package no.novari.flyt.gateway.instance
 
 import no.novari.flyt.gateway.instance.exception.AbstractInstanceRejectedException
 import no.novari.flyt.gateway.instance.exception.IntegrationDeactivatedException
+import no.novari.flyt.gateway.instance.exception.MultipartFileReferenceException
 import no.novari.flyt.gateway.instance.exception.MultipartFileUploadException
 import no.novari.flyt.gateway.instance.exception.NoIntegrationException
+import no.novari.flyt.gateway.instance.exception.rejectingInvalidMediaType
 import no.novari.flyt.gateway.instance.kafka.InstanceErrorEventProducerService
 import no.novari.flyt.gateway.instance.kafka.ReceivedInstanceEventProducerService
 import no.novari.flyt.gateway.instance.model.Integration
@@ -97,7 +99,7 @@ class MultipartInstanceProcessor<T : Any>(
                 }
             }
         } catch (e: InstanceValidationException) {
-            instanceErrorEventProducerService.publishInstanceValidationErrorEvent(headers, e)
+            publishErrorEvent(log) { instanceErrorEventProducerService.publishInstanceValidationErrorEvent(headers, e) }
             throw ResponseStatusException(
                 HttpStatus.UNPROCESSABLE_CONTENT,
                 buildString {
@@ -106,52 +108,53 @@ class MultipartInstanceProcessor<T : Any>(
                 },
             )
         } catch (e: NoIntegrationException) {
-            instanceErrorEventProducerService.publishNoIntegrationFoundErrorEvent(headers, e)
+            publishErrorEvent(log) { instanceErrorEventProducerService.publishNoIntegrationFoundErrorEvent(headers, e) }
             throw ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, e.message)
         } catch (e: IntegrationDeactivatedException) {
-            instanceErrorEventProducerService.publishIntegrationDeactivatedErrorEvent(headers, e)
+            publishErrorEvent(log) {
+                instanceErrorEventProducerService.publishIntegrationDeactivatedErrorEvent(headers, e)
+            }
             throw ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, e.message)
         } catch (e: RuntimeException) {
-            instanceErrorEventProducerService.publishGeneralSystemErrorEvent(headers)
+            publishErrorEvent(log) { instanceErrorEventProducerService.publishGeneralSystemErrorEvent(headers) }
             throw e
         }
 
         return try {
             val multipartFileParts = MultipartFileParts(multipartFiles)
             val instanceObject =
-                multipartInstanceMapper.map(
-                    sourceApplicationId,
-                    incomingInstance,
-                ) { fileReference ->
-                    val multipartFile = multipartFileParts.resolve(fileReference)
-                    val fileUpload =
-                        fileReference.toMultipartFileUpload(
-                            sourceApplicationId = sourceApplicationId,
-                            sourceApplicationInstanceId = sourceApplicationInstanceId,
-                            multipartFile = multipartFile,
-                        )
-                    fileClient
-                        .postFile(fileUpload)
-                        .also(fileIds::add)
+                rejectingInvalidMediaType {
+                    multipartInstanceMapper.map(
+                        sourceApplicationId,
+                        incomingInstance,
+                    ) { fileReference ->
+                        val multipartFile = multipartFileParts.resolve(fileReference)
+                        val fileUpload =
+                            fileReference.toMultipartFileUpload(
+                                sourceApplicationId = sourceApplicationId,
+                                sourceApplicationInstanceId = sourceApplicationInstanceId,
+                                multipartFile = multipartFile,
+                            )
+                        fileClient
+                            .postFile(fileUpload)
+                            .also(fileIds::add)
+                    }
                 }
             receivedInstanceEventProducerService.publish(headers, instanceObject)
             ResponseEntity.accepted().build()
         } catch (e: AbstractInstanceRejectedException) {
             log.error("Instance receival error", e)
-            instanceErrorEventProducerService.publishInstanceRejectedErrorEvent(headers, e)
+            publishErrorEvent(log) { instanceErrorEventProducerService.publishInstanceRejectedErrorEvent(headers, e) }
             throw ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, e.message, e)
         } catch (e: MultipartFileUploadException) {
             log.error("File upload error", e)
-            // The client gets the file status even when the error event cannot be published.
-            try {
+            publishErrorEvent(log) {
                 instanceErrorEventProducerService.publishMultipartFileUploadErrorEvent(headers, e)
-            } catch (publishException: Exception) {
-                log.error("Could not publish file upload error event", publishException)
             }
             throw ResponseStatusException(e.gatewayStatus, e.message, e)
         } catch (e: Exception) {
             log.error("General system error", e)
-            instanceErrorEventProducerService.publishGeneralSystemErrorEvent(headers)
+            publishErrorEvent(log) { instanceErrorEventProducerService.publishGeneralSystemErrorEvent(headers) }
             throw ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "General system error", e)
         }
     }
@@ -165,17 +168,24 @@ class MultipartInstanceProcessor<T : Any>(
             name = fileName ?: multipartFile.originalFilename?.takeIf { it.isNotBlank() } ?: partName,
             sourceApplicationId = sourceApplicationId,
             sourceApplicationInstanceId = sourceApplicationInstanceId,
-            type = type ?: multipartFile.contentType.toMediaTypeOrDefault(),
+            type = type?.requireConcrete() ?: multipartFile.contentType.toMediaTypeOrDefault(),
             encoding = encoding,
             multipartFile = multipartFile,
         )
+
+    // The file part is uploaded with its media type as Content-Type, and Spring refuses a wildcard there.
+    private fun MediaType.requireConcrete(): MediaType =
+        takeIf { it.isConcrete }
+            ?: throw MultipartFileReferenceException(
+                "Invalid media type '$this'. A file needs a concrete media type, such as application/pdf.",
+            )
 
     private fun String?.toMediaTypeOrDefault(): MediaType =
         this
             ?.takeIf { it.isNotBlank() }
             ?.let { contentType ->
                 runCatching { MediaType.parseMediaType(contentType) }.getOrNull()
-            }
+            }?.takeIf { it.isConcrete }
             ?: MediaType.APPLICATION_OCTET_STREAM
 
     companion object {

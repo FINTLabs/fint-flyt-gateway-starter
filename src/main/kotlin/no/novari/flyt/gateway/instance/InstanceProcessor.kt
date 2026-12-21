@@ -4,6 +4,7 @@ import no.novari.flyt.gateway.instance.exception.AbstractInstanceRejectedExcepti
 import no.novari.flyt.gateway.instance.exception.FileUploadException
 import no.novari.flyt.gateway.instance.exception.IntegrationDeactivatedException
 import no.novari.flyt.gateway.instance.exception.NoIntegrationException
+import no.novari.flyt.gateway.instance.exception.rejectingInvalidMediaType
 import no.novari.flyt.gateway.instance.kafka.InstanceErrorEventProducerService
 import no.novari.flyt.gateway.instance.kafka.ReceivedInstanceEventProducerService
 import no.novari.flyt.gateway.instance.model.Integration
@@ -88,7 +89,7 @@ class InstanceProcessor<T : Any>(
                 }
             }
         } catch (e: InstanceValidationException) {
-            instanceErrorEventProducerService.publishInstanceValidationErrorEvent(headers, e)
+            publishErrorEvent(log) { instanceErrorEventProducerService.publishInstanceValidationErrorEvent(headers, e) }
             throw ResponseStatusException(
                 HttpStatus.UNPROCESSABLE_CONTENT,
                 buildString {
@@ -97,44 +98,43 @@ class InstanceProcessor<T : Any>(
                 },
             )
         } catch (e: NoIntegrationException) {
-            instanceErrorEventProducerService.publishNoIntegrationFoundErrorEvent(headers, e)
+            publishErrorEvent(log) { instanceErrorEventProducerService.publishNoIntegrationFoundErrorEvent(headers, e) }
             throw ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, e.message)
         } catch (e: IntegrationDeactivatedException) {
-            instanceErrorEventProducerService.publishIntegrationDeactivatedErrorEvent(headers, e)
+            publishErrorEvent(log) {
+                instanceErrorEventProducerService.publishIntegrationDeactivatedErrorEvent(headers, e)
+            }
             throw ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, e.message)
         } catch (e: RuntimeException) {
-            instanceErrorEventProducerService.publishGeneralSystemErrorEvent(headers)
+            publishErrorEvent(log) { instanceErrorEventProducerService.publishGeneralSystemErrorEvent(headers) }
             throw e
         }
 
         return try {
             val instanceObject =
-                instanceMapper.map(
-                    sourceApplicationId,
-                    incomingInstance,
-                ) { file ->
-                    fileClient
-                        .postFile(file)
-                        .also(fileIds::add)
+                rejectingInvalidMediaType {
+                    instanceMapper.map(
+                        sourceApplicationId,
+                        incomingInstance,
+                    ) { file ->
+                        fileClient
+                            .postFile(file)
+                            .also(fileIds::add)
+                    }
                 }
             receivedInstanceEventProducerService.publish(headers, instanceObject)
             ResponseEntity.accepted().build()
         } catch (e: AbstractInstanceRejectedException) {
             log.error("Instance receival error", e)
-            instanceErrorEventProducerService.publishInstanceRejectedErrorEvent(headers, e)
+            publishErrorEvent(log) { instanceErrorEventProducerService.publishInstanceRejectedErrorEvent(headers, e) }
             throw ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, e.message, e)
         } catch (e: FileUploadException) {
             log.error("File upload error", e)
-            // The client gets the file status even when the error event cannot be published.
-            try {
-                instanceErrorEventProducerService.publishInstanceFileUploadErrorEvent(headers, e)
-            } catch (publishException: Exception) {
-                log.error("Could not publish file upload error event", publishException)
-            }
+            publishErrorEvent(log) { instanceErrorEventProducerService.publishInstanceFileUploadErrorEvent(headers, e) }
             throw ResponseStatusException(e.gatewayStatus, e.message, e)
         } catch (e: Exception) {
             log.error("General system error", e)
-            instanceErrorEventProducerService.publishGeneralSystemErrorEvent(headers)
+            publishErrorEvent(log) { instanceErrorEventProducerService.publishGeneralSystemErrorEvent(headers) }
             throw ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "General system error", e)
         }
     }

@@ -5,6 +5,7 @@ import no.novari.flyt.gateway.instance.HistoryClient
 import no.novari.flyt.gateway.instance.InstanceProcessorFactoryService
 import no.novari.flyt.gateway.instance.IntgrConfClient
 import no.novari.flyt.gateway.instance.config.GatewayAutoConfiguration
+import no.novari.flyt.gateway.instance.error.GatewayExceptionHandler
 import no.novari.flyt.gateway.instance.error.GlobalExceptionHandler
 import no.novari.flyt.gateway.instance.error.RequestSizeLimitFilter
 import no.novari.flyt.gateway.instance.kafka.InstanceErrorEventProducerService
@@ -82,6 +83,14 @@ class GatewayAutoConfigurationTest {
     }
 
     @Test
+    fun `a gateway's scoped advice does not replace the default advice`() {
+        runner.withBean("scopedAdvice", ScopedAdvice::class.java, { ScopedAdvice() }).run { context ->
+            assertThat(context).hasNotFailed().hasSingleBean(GlobalExceptionHandler::class.java)
+            assertThat(context.getBeansOfType(GatewayExceptionHandler::class.java)).hasSize(2)
+        }
+    }
+
+    @Test
     fun `application can supply its own advice`() {
         val advice = GlobalExceptionHandler()
         runner.withBean("customAdvice", GlobalExceptionHandler::class.java, { advice }).run { context ->
@@ -97,3 +106,6 @@ class GatewayAutoConfigurationTest {
     )
     class LegacyAdviceScan
 }
+
+/** A gateway's own advice, such as one scoped to its instance controller. */
+class ScopedAdvice : GatewayExceptionHandler()

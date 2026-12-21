@@ -17,6 +17,7 @@ import org.mockito.Mockito.never
 import org.mockito.MockitoAnnotations
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.times
@@ -219,5 +220,120 @@ class MultipartInstanceProcessorTest {
             }
 
         assertThat(exception.statusCode).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT)
+    }
+
+    @Test
+    fun `invalid media type from the instance rejects it with 422`() {
+        whenever(multipartInstanceMapper.map(any(), any(), any())).thenAnswer { MediaType.parseMediaType("pdf") }
+
+        val exception =
+            assertThrows<ResponseStatusException> {
+                multipartInstanceProcessor.processInstance(Any(), emptyList())
+            }
+
+        assertThat(exception.statusCode.value()).isEqualTo(422)
+        verify(instanceErrorEventProducerService, times(1)).publishInstanceRejectedErrorEvent(any(), any())
+        verify(receivedInstanceEventProducerService, never()).publish(any(), any())
+    }
+
+    @Test
+    fun `invalid instance keeps 422 when the error event cannot be published`() {
+        kafkaIsDown()
+        whenever(
+            instanceValidationService.validate(any()),
+        ).thenReturn(listOf(InstanceValidationService.Error("f", "m")))
+
+        assertStatus(HttpStatus.UNPROCESSABLE_CONTENT)
+    }
+
+    @Test
+    fun `missing integration keeps 422 when the error event cannot be published`() {
+        kafkaIsDown()
+        whenever(intgrConfClient.getIntegration(any())).thenReturn(null)
+
+        assertStatus(HttpStatus.UNPROCESSABLE_CONTENT)
+    }
+
+    @Test
+    fun `deactivated integration keeps 422 when the error event cannot be published`() {
+        kafkaIsDown()
+        val deactivated = mock<Integration>()
+        whenever(deactivated.state).thenReturn(Integration.State.DEACTIVATED)
+        whenever(intgrConfClient.getIntegration(any())).thenReturn(deactivated)
+
+        assertStatus(HttpStatus.UNPROCESSABLE_CONTENT)
+    }
+
+    @Test
+    fun `invalid media type keeps 422 when the error event cannot be published`() {
+        kafkaIsDown()
+        whenever(multipartInstanceMapper.map(any(), any(), any())).thenAnswer { MediaType.parseMediaType("pdf") }
+
+        assertStatus(HttpStatus.UNPROCESSABLE_CONTENT)
+    }
+
+    @Test
+    fun `system error keeps 500 and its cause when the error event cannot be published`() {
+        kafkaIsDown()
+        val failure = IllegalStateException("Mapper failed")
+        whenever(multipartInstanceMapper.map(any(), any(), any())).thenThrow(failure)
+
+        assertThat(assertStatus(HttpStatus.INTERNAL_SERVER_ERROR).cause).isSameAs(failure)
+    }
+
+    private fun kafkaIsDown() {
+        val down = IllegalStateException("Kafka is down")
+        doThrow(down).whenever(instanceErrorEventProducerService).publishInstanceValidationErrorEvent(any(), any())
+        doThrow(down).whenever(instanceErrorEventProducerService).publishInstanceRejectedErrorEvent(any(), any())
+        doThrow(down).whenever(instanceErrorEventProducerService).publishNoIntegrationFoundErrorEvent(any(), any())
+        doThrow(down).whenever(instanceErrorEventProducerService).publishIntegrationDeactivatedErrorEvent(any(), any())
+        doThrow(down).whenever(instanceErrorEventProducerService).publishGeneralSystemErrorEvent(any())
+    }
+
+    private fun assertStatus(expected: HttpStatus): ResponseStatusException {
+        val exception =
+            assertThrows<ResponseStatusException> { multipartInstanceProcessor.processInstance(Any(), emptyList()) }
+        assertThat(exception.statusCode).isEqualTo(expected)
+        return exception
+    }
+
+    @Test
+    fun `a wildcard media type for a file rejects the instance with 422 before the upload`() {
+        whenever(multipartInstanceMapper.map(any(), any(), any())).thenAnswer { invocation ->
+            invocation.getArgument<(MultipartFileReference) -> UUID>(2)(
+                MultipartFileReference(partName = "document", type = MediaType.parseMediaType("application/*")),
+            )
+            instanceObject
+        }
+        val document = MockMultipartFile("document", "document.pdf", MediaType.APPLICATION_PDF_VALUE, ByteArray(1))
+
+        val exception =
+            assertThrows<ResponseStatusException> {
+                multipartInstanceProcessor.processInstance(
+                    Any(),
+                    listOf(document),
+                )
+            }
+
+        assertThat(exception.statusCode).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT)
+        assertThat(exception.reason).startsWith("Invalid media type 'application/*'")
+        verify(fileClient, never()).postFile(any<MultipartFileUpload>())
+        verify(instanceErrorEventProducerService).publishInstanceRejectedErrorEvent(any(), any())
+    }
+
+    @Test
+    fun `a wildcard Content-Type on the file part is uploaded as application octet-stream`() {
+        whenever(fileClient.postFile(any<MultipartFileUpload>())).thenReturn(UUID.randomUUID())
+        whenever(multipartInstanceMapper.map(any(), any(), any())).thenAnswer { invocation ->
+            invocation.getArgument<(MultipartFileReference) -> UUID>(2)(MultipartFileReference(partName = "document"))
+            instanceObject
+        }
+        val document = MockMultipartFile("document", "document.pdf", "application/*", ByteArray(1))
+
+        multipartInstanceProcessor.processInstance(Any(), listOf(document))
+
+        val upload = argumentCaptor<MultipartFileUpload>()
+        verify(fileClient).postFile(upload.capture())
+        assertThat(upload.firstValue.type).isEqualTo(MediaType.APPLICATION_OCTET_STREAM)
     }
 }

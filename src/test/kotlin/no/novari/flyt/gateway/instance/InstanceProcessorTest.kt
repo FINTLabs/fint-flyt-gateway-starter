@@ -17,13 +17,16 @@ import org.mockito.Mock
 import org.mockito.MockitoAnnotations
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import org.springframework.http.HttpStatus
+import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
 import org.springframework.web.server.ResponseStatusException
 import java.util.UUID
@@ -212,5 +215,78 @@ class InstanceProcessorTest {
         val exception = assertThrows<ResponseStatusException> { instanceProcessor.processInstance(Any()) }
 
         assertThat(exception.statusCode).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT)
+    }
+
+    @Test
+    fun `invalid media type from the instance rejects it with 422`() {
+        whenever(instanceMapper.map(any(), any(), any())).thenAnswer { MediaType.parseMediaType("pdf") }
+
+        val exception = assertThrows<ResponseStatusException> { instanceProcessor.processInstance(Any()) }
+
+        assertThat(exception.statusCode).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT)
+        assertThat(exception.reason).isEqualTo("Invalid media type 'pdf'")
+        verify(instanceErrorEventProducerService).publishInstanceRejectedErrorEvent(any(), any())
+        verify(instanceErrorEventProducerService, never()).publishGeneralSystemErrorEvent(any())
+        verifyNoInteractions(receivedInstanceEventProducerService)
+    }
+
+    @Test
+    fun `invalid instance keeps 422 when the error event cannot be published`() {
+        kafkaIsDown()
+        whenever(
+            instanceValidationService.validate(any()),
+        ).thenReturn(listOf(InstanceValidationService.Error("f", "m")))
+
+        assertStatus(HttpStatus.UNPROCESSABLE_CONTENT)
+    }
+
+    @Test
+    fun `missing integration keeps 422 when the error event cannot be published`() {
+        kafkaIsDown()
+        whenever(intgrConfClient.getIntegration(any())).thenReturn(null)
+
+        assertStatus(HttpStatus.UNPROCESSABLE_CONTENT)
+    }
+
+    @Test
+    fun `deactivated integration keeps 422 when the error event cannot be published`() {
+        kafkaIsDown()
+        val deactivated = mock<Integration>()
+        whenever(deactivated.state).thenReturn(Integration.State.DEACTIVATED)
+        whenever(intgrConfClient.getIntegration(any())).thenReturn(deactivated)
+
+        assertStatus(HttpStatus.UNPROCESSABLE_CONTENT)
+    }
+
+    @Test
+    fun `invalid media type keeps 422 when the error event cannot be published`() {
+        kafkaIsDown()
+        whenever(instanceMapper.map(any(), any(), any())).thenAnswer { MediaType.parseMediaType("pdf") }
+
+        assertStatus(HttpStatus.UNPROCESSABLE_CONTENT)
+    }
+
+    @Test
+    fun `system error keeps 500 and its cause when the error event cannot be published`() {
+        kafkaIsDown()
+        val failure = IllegalStateException("Mapper failed")
+        whenever(instanceMapper.map(any(), any(), any())).thenThrow(failure)
+
+        assertThat(assertStatus(HttpStatus.INTERNAL_SERVER_ERROR).cause).isSameAs(failure)
+    }
+
+    private fun kafkaIsDown() {
+        val down = IllegalStateException("Kafka is down")
+        doThrow(down).whenever(instanceErrorEventProducerService).publishInstanceValidationErrorEvent(any(), any())
+        doThrow(down).whenever(instanceErrorEventProducerService).publishInstanceRejectedErrorEvent(any(), any())
+        doThrow(down).whenever(instanceErrorEventProducerService).publishNoIntegrationFoundErrorEvent(any(), any())
+        doThrow(down).whenever(instanceErrorEventProducerService).publishIntegrationDeactivatedErrorEvent(any(), any())
+        doThrow(down).whenever(instanceErrorEventProducerService).publishGeneralSystemErrorEvent(any())
+    }
+
+    private fun assertStatus(expected: HttpStatus): ResponseStatusException {
+        val exception = assertThrows<ResponseStatusException> { instanceProcessor.processInstance(Any()) }
+        assertThat(exception.statusCode).isEqualTo(expected)
+        return exception
     }
 }
