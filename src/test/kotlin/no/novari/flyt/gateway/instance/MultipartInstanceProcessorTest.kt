@@ -296,4 +296,44 @@ class MultipartInstanceProcessorTest {
         assertThat(exception.statusCode).isEqualTo(expected)
         return exception
     }
+
+    @Test
+    fun `a wildcard media type for a file rejects the instance with 422 before the upload`() {
+        whenever(multipartInstanceMapper.map(any(), any(), any())).thenAnswer { invocation ->
+            invocation.getArgument<(MultipartFileReference) -> UUID>(2)(
+                MultipartFileReference(partName = "document", type = MediaType.parseMediaType("application/*")),
+            )
+            instanceObject
+        }
+        val document = MockMultipartFile("document", "document.pdf", MediaType.APPLICATION_PDF_VALUE, ByteArray(1))
+
+        val exception =
+            assertThrows<ResponseStatusException> {
+                multipartInstanceProcessor.processInstance(
+                    Any(),
+                    listOf(document),
+                )
+            }
+
+        assertThat(exception.statusCode).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT)
+        assertThat(exception.reason).startsWith("Invalid media type 'application/*'")
+        verify(fileClient, never()).postFile(any<MultipartFileUpload>())
+        verify(instanceErrorEventProducerService).publishInstanceRejectedErrorEvent(any(), any())
+    }
+
+    @Test
+    fun `a wildcard Content-Type on the file part is uploaded as application octet-stream`() {
+        whenever(fileClient.postFile(any<MultipartFileUpload>())).thenReturn(UUID.randomUUID())
+        whenever(multipartInstanceMapper.map(any(), any(), any())).thenAnswer { invocation ->
+            invocation.getArgument<(MultipartFileReference) -> UUID>(2)(MultipartFileReference(partName = "document"))
+            instanceObject
+        }
+        val document = MockMultipartFile("document", "document.pdf", "application/*", ByteArray(1))
+
+        multipartInstanceProcessor.processInstance(Any(), listOf(document))
+
+        val upload = argumentCaptor<MultipartFileUpload>()
+        verify(fileClient).postFile(upload.capture())
+        assertThat(upload.firstValue.type).isEqualTo(MediaType.APPLICATION_OCTET_STREAM)
+    }
 }

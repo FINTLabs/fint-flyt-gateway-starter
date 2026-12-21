@@ -2,6 +2,7 @@ package no.novari.flyt.gateway.instance
 
 import no.novari.flyt.gateway.instance.exception.AbstractInstanceRejectedException
 import no.novari.flyt.gateway.instance.exception.IntegrationDeactivatedException
+import no.novari.flyt.gateway.instance.exception.MultipartFileReferenceException
 import no.novari.flyt.gateway.instance.exception.MultipartFileUploadException
 import no.novari.flyt.gateway.instance.exception.NoIntegrationException
 import no.novari.flyt.gateway.instance.exception.rejectingInvalidMediaType
@@ -167,17 +168,24 @@ class MultipartInstanceProcessor<T : Any>(
             name = fileName ?: multipartFile.originalFilename?.takeIf { it.isNotBlank() } ?: partName,
             sourceApplicationId = sourceApplicationId,
             sourceApplicationInstanceId = sourceApplicationInstanceId,
-            type = type ?: multipartFile.contentType.toMediaTypeOrDefault(),
+            type = type?.requireConcrete() ?: multipartFile.contentType.toMediaTypeOrDefault(),
             encoding = encoding,
             multipartFile = multipartFile,
         )
+
+    // The file part is uploaded with its media type as Content-Type, and Spring refuses a wildcard there.
+    private fun MediaType.requireConcrete(): MediaType =
+        takeIf { it.isConcrete }
+            ?: throw MultipartFileReferenceException(
+                "Invalid media type '$this'. A file needs a concrete media type, such as application/pdf.",
+            )
 
     private fun String?.toMediaTypeOrDefault(): MediaType =
         this
             ?.takeIf { it.isNotBlank() }
             ?.let { contentType ->
                 runCatching { MediaType.parseMediaType(contentType) }.getOrNull()
-            }
+            }?.takeIf { it.isConcrete }
             ?: MediaType.APPLICATION_OCTET_STREAM
 
     companion object {
