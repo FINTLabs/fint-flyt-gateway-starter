@@ -2,24 +2,14 @@ package no.novari.flyt.gateway.instance.validation.constraints
 
 import jakarta.validation.ConstraintValidator
 import jakarta.validation.ConstraintValidatorContext
-import kotlin.io.encoding.Base64
-import kotlin.io.encoding.ExperimentalEncodingApi
+import tools.jackson.core.Base64Variants
 
+/** Accepts what file-service accepts: it decodes with Jackson's default variant, which allows line breaks. */
 class Base64Validator : ConstraintValidator<ValidBase64, String> {
     override fun isValid(
         value: String?,
         context: ConstraintValidatorContext,
-    ): Boolean {
-        return value == null || isDecodable(value)
-    }
-
-    @OptIn(ExperimentalEncodingApi::class)
-    private fun isDecodable(value: String): Boolean {
-        return try {
-            Base64.decode(value)
-            true
-        } catch (_: IllegalArgumentException) {
-            false
-        }
-    }
+    ): Boolean =
+        value == null ||
+            runCatching { Base64Variants.getDefaultVariant().decode(value) }.isSuccess
 }

@@ -47,6 +47,10 @@ class Base64ValidatorTest {
                 "QUJDZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo=",
                 // length not divisible by 4 but commonly allowed when padding omitted
                 "QUJj",
+                // line breaks between groups, as file-service's Jackson decoder accepts
+                "QUJD\r\nZGVm\r\nZw==",
+                "QUJD\nZGVm\n",
+                "  QUJD ZGVm\t",
             ],
         )
         fun validValues(value: String) {
@@ -61,8 +65,6 @@ class Base64ValidatorTest {
         @DisplayName("strings with whitespace or illegal characters are invalid")
         @ValueSource(
             strings = [
-                // blank
-                "    ",
                 // space inside
                 "AA A",
                 // tab inside
@@ -77,6 +79,16 @@ class Base64ValidatorTest {
                 "ÅA==",
                 // illegal symbols
                 "@@@=",
+                // line break inside a group
+                "QU\r\nJD",
+                // missing padding
+                "QUJDZ",
+                "QUJDZg",
+                // padding in the first half of a group
+                "=AAA",
+                "A=AA",
+                // a character after a single padding
+                "AA=A",
             ],
         )
         fun invalidValues(value: String) {
