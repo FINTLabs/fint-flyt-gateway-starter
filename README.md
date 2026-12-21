@@ -119,6 +119,30 @@ processorFactory.createInstanceProcessor(
 )
 ```
 
+### Error responses
+
+`GlobalExceptionHandler` answers every controller with `ErrorResponse` (`timestamp`, `status`, `error`, `message`,
+`path`). For a different 400 on some controllers, extend `GatewayExceptionHandler` in an advice scoped to them,
+ordered before `GlobalExceptionHandler`, and override `handleMethodArgumentNotValid` or
+`handleHttpMessageNotReadable`:
+
+```kotlin
+@RestControllerAdvice(assignableTypes = [InstanceController::class])
+@Order(Ordered.HIGHEST_PRECEDENCE)
+class InstanceExceptionHandler : GatewayExceptionHandler() {
+    override fun handleMethodArgumentNotValid(
+        ex: MethodArgumentNotValidException,
+        headers: HttpHeaders,
+        status: HttpStatusCode,
+        request: WebRequest,
+    ): ResponseEntity<Any> = buildError(HttpStatus.BAD_REQUEST, "...", (request as ServletWebRequest).request.requestURI)
+}
+```
+
+Do not write a separate advice with its own `@ExceptionHandler` for these exceptions. Spring also matches an advice's
+handlers against an exception's causes, so it would answer a 502 from an upstream call whose response could not be read,
+such as a file-service answer that is not a file id, with 400. A subclass handles the 502 itself first.
+
 ## Multipart usage
 Existing JSON/Base64 integrations can keep using `InstanceProcessor` and `InstanceMapper`.
 New integrations can use `MultipartInstanceProcessor` and send metadata as JSON in one part and binary files in separate parts.
